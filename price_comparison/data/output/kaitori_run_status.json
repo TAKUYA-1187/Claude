@@ -1,10 +1,10 @@
 {
- "run_at": "2026-11-28 23:27:36",
- "data_generated_at": "2026-11-28 23:30:38",
+ "run_at": "2026-12-01 08:23:22",
+ "data_generated_at": "2026-12-01 08:26:31",
  "status": "部分成功",
  "reasons": [
   "Yahoo!の問い合わせを途中で停止: 今回の実行の予算 28 回を使い切った",
-  "未調査・鮮度切れで突合できなかった商品 6071件（次回以降に巡回）"
+  "未調査・鮮度切れで突合できなかった商品 6134件（次回以降に巡回）"
  ],
  "sources": {
   "kaitori": "https://www.kaitorishouten-co.jp/api/v1/products",
@@ -13,24 +13,24 @@
  "kaitori": {
   "pages_ok": 70,
   "pages_failed": 0,
-  "items_seen": 6924,
-  "items_with_new_price": 6160,
+  "items_seen": 6926,
+  "items_with_new_price": 6162,
   "items_without_jan": 397,
-  "api_total": 6924,
-  "started_at": "2026-11-28 23:27:36",
-  "finished_at": "2026-11-28 23:29:57",
-  "unique_jan_new_price": 6160
+  "api_total": 6926,
+  "started_at": "2026-12-01 08:23:22",
+  "finished_at": "2026-12-01 08:25:48",
+  "unique_jan_new_price": 6162
  },
  "yahoo": {
-  "targets": 6160,
-  "cached_fresh": 61,
+  "targets": 6162,
+  "cached_fresh": 0,
   "queried": 28,
-  "found": 24,
-  "not_found": 4,
+  "found": 27,
+  "not_found": 1,
   "failed": 0,
   "stopped_reason": "今回の実行の予算 28 回を使い切った",
-  "categories": 5,
-  "queried_categories": 5,
+  "categories": 4,
+  "queried_categories": 4,
   "api_counts": {
    "requests": 28,
    "ok": 28,
@@ -38,10 +38,10 @@
    "network_error": 0,
    "rate_limited": 0
   },
-  "daily_used": 91,
-  "fresh_checked": 89,
-  "uninvestigated_or_stale": 6071,
-  "matched": 82,
-  "profitable": 7
+  "daily_used": 28,
+  "fresh_checked": 28,
+  "uninvestigated_or_stale": 6134,
+  "matched": 27,
+  "profitable": 6
  }
 }
