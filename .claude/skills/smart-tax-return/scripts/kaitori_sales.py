@@ -261,7 +261,7 @@ HISTORY_HEADERS = {
 }
 
 # ステータス列があるとき、これを含まない行（査定中・商品到着待ち・キャンセル等）は売上に数えない
-DONE_WORDS = ("完了",)
+DONE_WORDS = ("完了", "入金済")
 
 
 def read_history(paths, aliases):
