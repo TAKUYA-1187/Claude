@@ -19,20 +19,24 @@
 使い方:
     python3 kaitori_sales.py --sheet 資料提出シート.xlsx --out 出力フォルダ
     python3 kaitori_sales.py --sheet 資料提出シート.xlsx --history 買取履歴.csv --out 出力フォルダ
+    python3 kaitori_sales.py --sheet 資料提出シート.xlsx --history 買取履歴.csv --period 2026-01:2026-06 --out 出力フォルダ
     python3 kaitori_sales.py --self-test
 
 買取履歴 CSV の列（見出し名で判定。順番は自由）:
-    日付, 買取店, 金額  …必須
-    商品, 数量, メモ   …任意
+    日付（申込日・買取日）, 買取店, 金額（金額(円)）  …必須
+    送金日, ステータス, 申込番号/取引ID, 商品（商品明細）, 数量, メモ  …任意
   日付は 2026/1/5・2026-01-05 のどちらでもよい。金額はカンマや「円」付きでもよい。
-  1回の買取で複数商品を売った場合は、1行ずつ書いても、合計1行でもよい
-  （同じ買取店・同じ日付の行は合計してから入金と突き合わせる）。
+  送金日があればそれを基準に入金を探す（無ければ申込日）。
+  ステータス列があれば「完了」を含む行だけを売上として照合し、それ以外（商品到着待ち等）は
+  pending_history.csv に分けて出す。
+  照合は1申込み＝1入金が基本。見つからない分だけ、同じ店・同じ日の申込みを合計して探し直す。
 
 出力:
     sales_deposits.csv          売上高の仕訳一覧（買取店名を付けたもの）
     sales_summary.csv           買取店 × 月 の売上集計
     unmatched_history.csv       入金が見つからない買取（--history 指定時）
     unmatched_deposits.csv      買取履歴に無い売上入金（--history 指定時）
+    pending_history.csv         ステータスが完了でない買取（売上に含めない）
 
 標準ライブラリだけで動く（openpyxl 不要）。
 """
@@ -68,6 +72,7 @@ DEFAULT_ALIASES = [
     ("MOBILEMIX", "モバイルミックス"),
     ("ノア商社", "ノア商社"),
     ("カラフルスター", "カラフルスター"),
+    ("エノキング", "買取エノキング"),
     ("AMAZON", "Amazon"),
     ("アマゾン", "Amazon"),
     ("メルカリ", "メルカリ"),
@@ -244,13 +249,19 @@ def summarize(deposits):
 # ---------------------------------------------------------------- 買取履歴との照合
 
 HISTORY_HEADERS = {
-    "date": ("日付", "買取日", "取引日", "成約日", "入金日", "date"),
+    "date": ("日付", "買取日", "取引日", "成約日", "申込日", "date"),
+    "paid": ("送金日", "入金日", "振込日", "支払日"),
     "shop": ("買取店", "店舗", "店名", "買取先", "shop"),
-    "amount": ("金額", "買取金額", "合計", "入金額", "振込金額", "amount"),
-    "item": ("商品", "商品名", "品名", "item"),
+    "amount": ("金額", "金額(円)", "買取金額", "合計", "入金額", "振込金額", "amount"),
+    "item": ("商品", "商品名", "商品明細", "品名", "item"),
     "qty": ("数量", "個数", "qty"),
     "memo": ("メモ", "備考", "memo"),
+    "status": ("ステータス", "状態", "status"),
+    "id": ("申込番号/取引ID", "申込番号", "取引ID", "買取番号", "id"),
 }
+
+# ステータス列があるとき、これを含まない行（査定中・商品到着待ち・キャンセル等）は売上に数えない
+DONE_WORDS = ("完了",)
 
 
 def read_history(paths, aliases):
@@ -282,42 +293,62 @@ def read_history(paths, aliases):
             d = to_date(g("date"))
             if not d:
                 continue
+            status = g("status").strip()
             items.append({
                 "日付": d,
+                "送金日": to_date(g("paid")),
                 "買取店": shop_of(g("shop"), aliases) or g("shop").strip(),
                 "金額": to_int(g("amount")),
                 "商品": g("item"),
                 "数量": g("qty"),
                 "メモ": g("memo"),
+                "ステータス": status,
+                "確定": (not status) or any(w in status for w in DONE_WORDS),
+                "ID": g("id"),
                 "ファイル": Path(p).name,
             })
     return items
 
 
-def reconcile(history, deposits, window_days=14):
-    """同じ買取店・同じ日付の買取を合計し、金額が一致する入金（買取日〜window日後）と1対1で結ぶ。"""
-    batches = defaultdict(lambda: {"金額": 0, "商品": [], "行": []})
-    for h in history:
-        b = batches[(h["買取店"], h["日付"])]
-        b["金額"] += h["金額"]
-        b["行"].append(h)
-        if h["商品"]:
-            b["商品"].append(h["商品"])
+def reconcile(history, deposits, window_days=14, early_days=1):
+    """買取1件ずつ、同じ買取店・同じ金額の入金と1対1で結ぶ。
+
+    基準日は送金日（無ければ買取日）。入金日が基準日の early_days 日前〜window_days 日後なら一致とみなす。
+    1件ずつで見つからなかったものは、同じ店・同じ基準日の買取を合計して再度探す
+    （複数の申込みがまとめて1回で振り込まれる場合があるため）。
+    """
     pool = [dict(d, _used=False) for d in deposits]
-    unmatched_hist = []
-    for (shop, day), b in sorted(batches.items(), key=lambda x: (x[0][1], x[0][0])):
+
+    def find(shop, amount, day):
         cand = [
             d for d in pool
-            if not d["_used"] and d["買取店"] == shop and d["金額"] == b["金額"]
-            and d["入金日"] and 0 <= (dt.date.fromisoformat(d["入金日"]) - day).days <= window_days
+            if not d["_used"] and d["買取店"] == shop and d["金額"] == amount and d["入金日"]
+            and -early_days <= (dt.date.fromisoformat(d["入金日"]) - day).days <= window_days
         ]
-        if cand:
-            cand.sort(key=lambda d: d["入金日"])
-            cand[0]["_used"] = True
-        else:
+        if not cand:
+            return None
+        cand.sort(key=lambda d: (abs((dt.date.fromisoformat(d["入金日"]) - day).days), d["入金日"]))
+        cand[0]["_used"] = True
+        return cand[0]
+
+    confirmed = [h for h in history if h.get("確定", True)]
+    base = lambda h: h.get("送金日") or h["日付"]
+    left = []
+    for h in sorted(confirmed, key=lambda h: (base(h), h["買取店"])):
+        if not find(h["買取店"], h["金額"], base(h)):
+            left.append(h)
+
+    batches = defaultdict(list)
+    for h in left:
+        batches[(h["買取店"], base(h))].append(h)
+    unmatched_hist = []
+    for (shop, day), hs in sorted(batches.items(), key=lambda x: (x[0][1], x[0][0])):
+        if len(hs) > 1 and find(shop, sum(h["金額"] for h in hs), day):
+            continue
+        for h in hs:
             unmatched_hist.append({
-                "買取日": day.isoformat(), "買取店": shop, "金額": b["金額"],
-                "商品": " / ".join(b["商品"])[:200], "件数": len(b["行"]),
+                "買取日": h["日付"].isoformat(), "買取店": shop, "金額": h["金額"], "ID": h.get("ID", ""),
+                "商品": (h["商品"] or "")[:200], "件数": 1,
                 "考えられること": "入金がMF未連携の口座に入った／金額違い（手数料・送料差引）／入金がまだ",
             })
     unmatched_dep = [
@@ -343,7 +374,7 @@ def write_csv(path, rows, header=None):
             w.writerows(rows)
 
 
-def run(sheet, history_paths, out_dir, tab, alias_file, window):
+def run(sheet, history_paths, out_dir, tab, alias_file, window, period=None):
     aliases = load_aliases(alias_file)
     tab_name, rows = read_xlsx_sheet(sheet, tab)
     journal = journal_from_rows(rows)
@@ -363,9 +394,18 @@ def run(sheet, history_paths, out_dir, tab, alias_file, window):
 
     if history_paths:
         hist = read_history(history_paths, aliases)
+        pend = [h for h in hist if not h["確定"]]
+        if pend:
+            write_csv(out / "pending_history.csv", [
+                {"買取日": h["日付"].isoformat(), "買取店": h["買取店"], "金額": h["金額"],
+                 "ステータス": h["ステータス"], "ID": h["ID"], "商品": h["商品"]} for h in pend])
+            print(f"※ 未確定（ステータスが完了以外）{len(pend)} 件・{sum(h['金額'] for h in pend):,} 円は売上に含めず pending_history.csv に出力")
+        if period:
+            lo, hi = period
+            hist = [h for h in hist if lo <= (h.get("送金日") or h["日付"]).isoformat()[:7] <= hi]
         uh, ud = reconcile(hist, deps, window)
         write_csv(out / "unmatched_history.csv", uh,
-                  ["買取日", "買取店", "金額", "商品", "件数", "考えられること"])
+                  ["買取日", "買取店", "金額", "ID", "商品", "件数", "考えられること"])
         write_csv(out / "unmatched_deposits.csv", ud)
         print(f"買取履歴 {len(hist)} 行 → 入金が見つからない買取 {len(uh)} 件 / 履歴に無い売上入金 {len(ud)} 件")
     print(f"出力: {out}")
@@ -393,10 +433,13 @@ def self_test():
         {"日付": base + dt.timedelta(days=46028), "買取店": "買取商店", "金額": 60000, "商品": "A", "数量": "", "メモ": "", "ファイル": ""},
         {"日付": base + dt.timedelta(days=46028), "買取店": "買取商店", "金額": 40000, "商品": "B", "数量": "", "メモ": "", "ファイル": ""},
         {"日付": base + dt.timedelta(days=46050), "買取店": "モバイルミックス", "金額": 30000, "商品": "C", "数量": "", "メモ": "", "ファイル": ""},
+        {"日付": base + dt.timedelta(days=46038), "送金日": base + dt.timedelta(days=46040), "買取店": "買取一丁目",
+         "金額": 50000, "商品": "D", "確定": True},
+        {"日付": base + dt.timedelta(days=46044), "買取店": "買取商店", "金額": 7000, "商品": "E", "確定": False},
     ]
     uh, ud = reconcile(hist, deps, 14)
     assert [u["買取店"] for u in uh] == ["モバイルミックス"], uh
-    assert sorted(d["買取店"] for d in ud) == ["買取一丁目", "（不明）"], ud
+    assert [d["買取店"] for d in ud] == ["（不明）"], ud  # 買取一丁目は送金日で一致、未確定の7000円は照合しない
     assert to_date("2026/1/5") == dt.date(2026, 1, 5) and to_int("1,234円") == 1234
     print("self-test OK")
 
@@ -408,6 +451,7 @@ def main():
     ap.add_argument("--history", nargs="*", default=[], help="買取履歴 CSV（複数可）")
     ap.add_argument("--alias", help="名義→買取店名 の対応表 CSV（2列: 名義の一部, 買取店名）")
     ap.add_argument("--window", type=int, default=14, help="買取日から入金までの許容日数")
+    ap.add_argument("--period", help="照合する月の範囲 例: 2026-01:2026-06（仕訳チェックシートの対象期間に合わせる）")
     ap.add_argument("--out", default="kaitori_out", help="出力フォルダ")
     ap.add_argument("--self-test", action="store_true")
     a = ap.parse_args()
@@ -416,7 +460,8 @@ def main():
         return
     if not a.sheet:
         ap.error("--sheet が必要（または --self-test）")
-    run(a.sheet, a.history, a.out, a.tab, a.alias, a.window)
+    period = tuple(a.period.split(":")) if a.period else None
+    run(a.sheet, a.history, a.out, a.tab, a.alias, a.window, period)
 
 
 if __name__ == "__main__":
