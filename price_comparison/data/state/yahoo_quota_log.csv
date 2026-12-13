@@ -1,0 +1,2 @@
+﻿run_at,requests,ok,http_error,network_error,rate_limited,daily_used,run_budget,interval_sec,stopped_reason,cycle_no,cycle_done,cycle_targets
+2026-12-13 09:57:56,28,28,0,0,0,28,28,3.0,今回の実行の予算 28 回を使い切った,1,28,6174

@@ -1,0 +1,41 @@
+{
+ "generated_at": "2026-12-13 09:59",
+ "deliver": true,
+ "reason": "",
+ "legacy": {
+  "files": [
+   "run_summary.json"
+  ],
+  "generated_at_jst": "2026-07-16 00:41"
+ },
+ "status": "部分成功",
+ "data_generated_at": "2026-12-13 09:57:56",
+ "reasons": [
+  "Yahoo!の問い合わせを途中で停止: 今回の実行の予算 28 回を使い切った",
+  "未調査・鮮度切れで突合できなかった商品 6146件（次回以降に巡回）"
+ ],
+ "fresh_rows": 26,
+ "stale_rows": 0,
+ "profitable": 3,
+ "ten_percent": 2,
+ "cycle": {
+  "cycle_no": 1,
+  "started_at": "2026-12-13 09:56:34",
+  "completed_at": null,
+  "target_count": 6174,
+  "runs": 1,
+  "requests": 28,
+  "rate_limited": 0,
+  "progress": {
+   "対象": 6174,
+   "判定済み": 28,
+   "価格あり": 26,
+   "該当なし": 2,
+   "買取終了（対象外）": 0,
+   "取得エラー": 0,
+   "うち実質利益プラス": 3,
+   "うち要確認注記": 6,
+   "未判定": 6146
+  }
+ }
+}
