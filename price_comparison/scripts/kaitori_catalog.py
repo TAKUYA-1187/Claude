@@ -198,11 +198,17 @@ def save_rotation(order: list[str], queried_jans: list[str], catalog: dict):
                              encoding="utf-8")
 
 
-def refresh_yahoo(jans: list[str], cache: dict, budget: YahooBudget, catalog: dict | None = None) -> dict:
-    """キャッシュが古いJANだけを、prioritize() の順に問い合わせる。"""
+def refresh_yahoo(jans: list[str], cache: dict, budget: YahooBudget, catalog: dict | None = None,
+                  cycle: dict | None = None) -> dict:
+    """問い合わせが必要なJANだけを、prioritize() の順に問い合わせる。
+    cycle（全件サイクル）を渡した場合は「このサイクル開始後にまだ確認していない対象JAN」が対象。
+    渡さない場合は従来どおりキャッシュが YAHOO_CACHE_HOURS より古いJAN。"""
     st = {"targets": len(jans), "cached_fresh": 0, "queried": 0, "found": 0, "not_found": 0,
           "failed": 0, "stopped_reason": None}
-    due = [j for j in jans if age_hours(cache.get(j, {}).get("checked_at")) >= CACHE_HOURS]
+    if cycle is not None:
+        due = cycle_pending(cycle, jans, cache)
+    else:
+        due = [j for j in jans if age_hours(cache.get(j, {}).get("checked_at")) >= CACHE_HOURS]
     st["cached_fresh"] = len(jans) - len(due)
     due, order = prioritize(due, catalog or {}, cache)
     queried_jans: list[str] = []
@@ -220,6 +226,9 @@ def refresh_yahoo(jans: list[str], cache: dict, budget: YahooBudget, catalog: di
         except Exception as e:
             st["failed"] += 1
             log.warning("Yahoo %s 失敗: %s", jan, e)
+            if cycle is not None:
+                # 同じJANで毎回失敗してサイクルが永久に終わらないのを防ぐ。内訳では「取得エラー」に数える
+                cache[jan] = {"checked_at": ts(now()), "error": str(e)[:200]}
             continue
         st["queried"] += 1
         queried_jans.append(jan)
@@ -242,6 +251,159 @@ def refresh_yahoo(jans: list[str], cache: dict, budget: YahooBudget, catalog: di
     st["categories"] = len(order)
     st["queried_categories"] = len({(catalog or {}).get(j, {}).get("category") for j in queried_jans})
     return st
+
+
+# ---- 全件サイクル（2026-12-07 指示 作業1-1） -----------------------------------
+# 対象JANをサイクル開始時に固定し、全件を1回ずつ確認し終えたら「完走」として日時と内訳を記録する。
+# 1回の実行は YahooBudget の上限（既定28回）で止まるため、1時間ごとの実行を積み重ねて完走させる。
+CYCLE_MIN_HOURS = float(os.getenv("YAHOO_CYCLE_MIN_HOURS", "20"))   # 前サイクル開始からこの時間は次を始めない
+KAITORI_REUSE_HOURS = float(os.getenv("KAITORI_REUSE_HOURS", "0"))  # >0 なら、この時間以内の買取カタログを再利用
+
+
+def _state(name: str) -> Path:
+    return STATE_DIR / name
+
+
+def load_cycle() -> dict | None:
+    f = _state("yahoo_cycle.json")
+    if not f.exists():
+        return None
+    try:
+        c = json.loads(f.read_text(encoding="utf-8"))
+        tf = _state("yahoo_cycle_targets.txt")
+        c["_targets"] = set(tf.read_text(encoding="utf-8").split()) if tf.exists() else set()
+        return c
+    except Exception:
+        return None
+
+
+def save_cycle(c: dict):
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    out = {k: v for k, v in c.items() if not k.startswith("_")}
+    _state("yahoo_cycle.json").write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def start_or_continue_cycle(jans: list[str]) -> tuple[dict, bool]:
+    """未完了のサイクルがあれば継続。完走済みなら CYCLE_MIN_HOURS 経過後に新サイクルを開始。"""
+    c = load_cycle()
+    if c and not c.get("completed_at"):
+        return c, False
+    if c and age_hours(c.get("started_at")) < CYCLE_MIN_HOURS:
+        return c, False            # 完走直後。次サイクルの開始まで待つ（問い合わせなし）
+    c = {"cycle_no": (c or {}).get("cycle_no", 0) + 1, "started_at": ts(now()), "target_count": len(jans),
+         "completed_at": None, "runs": 0, "requests": 0, "rate_limited": 0, "_targets": set(jans)}
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    _state("yahoo_cycle_targets.txt").write_text("\n".join(sorted(jans)) + "\n", encoding="utf-8")
+    save_cycle(c)
+    return c, True
+
+
+def _done_in_cycle(c: dict, entry: dict | None) -> bool:
+    at = (entry or {}).get("checked_at")
+    return bool(at) and at >= c["started_at"]
+
+
+def cycle_pending(c: dict, jans: list[str], cache: dict) -> list[str]:
+    if c.get("completed_at"):
+        return []
+    tg = c.get("_targets") or set()
+    return [j for j in jans if j in tg and not _done_in_cycle(c, cache.get(j))]
+
+
+def cycle_progress(c: dict, catalog: dict, cache: dict) -> dict:
+    """判定件数と内訳。カタログから消えた対象JANは『買取終了（対象外）』として完了扱い。"""
+    tg = c.get("_targets") or set()
+    b = {"対象": len(tg), "判定済み": 0, "価格あり": 0, "該当なし": 0, "買取終了（対象外）": 0,
+         "取得エラー": 0, "うち実質利益プラス": 0, "うち要確認注記": 0, "未判定": 0}
+    for j in tg:
+        e = cache.get(j)
+        if j not in catalog:
+            b["買取終了（対象外）"] += 1
+            b["判定済み"] += 1
+            continue
+        if not _done_in_cycle(c, e):
+            b["未判定"] += 1
+            continue
+        b["判定済み"] += 1
+        if "price" in e:
+            b["価格あり"] += 1
+            yp, kp = e["price"], catalog[j]["price"]
+            if kp - int(round(yp * (1 - POINT_RATE))) - SHIPPING_COST >= MIN_PROFIT:
+                b["うち実質利益プラス"] += 1
+            if caution_note(e.get("name", ""), e.get("store", "")) or (yp and kp / yp > SUSPECT_RATIO):
+                b["うち要確認注記"] += 1
+        elif e.get("error"):
+            b["取得エラー"] += 1
+        else:
+            b["該当なし"] += 1
+    return b
+
+
+def finish_cycle_run(c: dict, catalog: dict, cache: dict, budget: YahooBudget, yst: dict) -> dict:
+    c["runs"] = c.get("runs", 0) + 1
+    c["requests"] = c.get("requests", 0) + budget.counts["requests"]
+    c["rate_limited"] = c.get("rate_limited", 0) + budget.counts["rate_limited"]
+    prog = cycle_progress(c, catalog, cache)
+    c["progress"] = prog
+    c["last_run_at"] = ts(now())
+    if not c.get("completed_at") and prog["未判定"] == 0:
+        c["completed_at"] = ts(now())
+        hist = _state("yahoo_cycle_history.csv")
+        new = not hist.exists()
+        with hist.open("a", newline="", encoding="utf-8-sig") as f:
+            w = csv.writer(f)
+            if new:
+                w.writerow(["cycle_no", "started_at", "completed_at", "runs", "requests", "rate_limited"] + list(prog))
+            w.writerow([c["cycle_no"], c["started_at"], c["completed_at"], c["runs"], c["requests"],
+                        c["rate_limited"]] + list(prog.values()))
+        log.info("全件サイクル#%s 完走: %s → %s", c["cycle_no"], c["started_at"], c["completed_at"])
+    save_cycle(c)
+    append_quota_log(budget, yst, c)
+    return c
+
+
+def append_quota_log(budget: YahooBudget, yst: dict, c: dict | None):
+    """実行ごとのYahoo!利用量（クォータ記録）。429の発生時刻もここで追える。"""
+    f = _state("yahoo_quota_log.csv")
+    new = not f.exists()
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    k = budget.counts
+    with f.open("a", newline="", encoding="utf-8-sig") as fh:
+        w = csv.writer(fh)
+        if new:
+            w.writerow(["run_at", "requests", "ok", "http_error", "network_error", "rate_limited", "daily_used",
+                        "run_budget", "interval_sec", "stopped_reason", "cycle_no", "cycle_done", "cycle_targets"])
+        p = (c or {}).get("progress") or {}
+        w.writerow([ts(now()), k["requests"], k["ok"], k["http_error"], k["network_error"], k["rate_limited"],
+                    budget.state["used"], budget.per_run, budget.interval, yst.get("stopped_reason") or "",
+                    (c or {}).get("cycle_no", ""), p.get("判定済み", ""), p.get("対象", "")])
+
+
+def load_recent_catalog() -> tuple[dict | None, dict | None]:
+    """KAITORI_REUSE_HOURS 以内に取得した買取カタログがあれば再利用する（毎時実行で買取商店に負荷をかけない）。"""
+    if KAITORI_REUSE_HOURS <= 0 or not STATUS_FILE.exists():
+        return None, None
+    try:
+        prev = json.loads(STATUS_FILE.read_text(encoding="utf-8"))
+        k = prev.get("kaitori") or {}
+        fin = k.get("finished_at")
+        if prev.get("status") == "取得失敗" or not fin or age_hours(fin) > KAITORI_REUSE_HOURS:
+            return None, None
+        if k.get("pages_failed"):
+            return None, None
+        cat = {}
+        with (OUT_DIR / "kaitorishouten_catalog_latest.csv").open(encoding="utf-8-sig") as fh:
+            for r in csv.DictReader(fh):
+                cat[r["jan"]] = {"name": r["name"], "price": int(r["kaitori_price"]), "fetched_at": r["fetched_at"],
+                                 "site_update_date": r.get("site_update_date", ""), "category": r.get("category", "")}
+        if len(cat) != k.get("unique_jan_new_price"):
+            return None, None
+        k = dict(k)
+        k["reused_from"] = fin
+        return cat, k
+    except Exception as e:
+        log.warning("買取カタログの再利用に失敗（再取得します）: %s", e)
+        return None, None
 
 
 # ---- 状態判定 ---------------------------------------------------------------
@@ -280,7 +442,11 @@ def write_csv(path: Path, fields: list[str], rows: list[dict]):
 def main() -> int:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     started = now()
-    catalog, kst = fetch_kaitori()
+    catalog, kst = load_recent_catalog()
+    if catalog is None:
+        catalog, kst = fetch_kaitori()
+    else:
+        log.info("買取カタログを再利用（%s 取得分、%.0f時間以内）", kst["reused_from"], KAITORI_REUSE_HOURS)
     log.info("買取商店: 取得 %s件 / API総数 %s / 新品買取価格あり %d JAN",
              kst["items_seen"], kst["api_total"], kst["unique_jan_new_price"])
 
@@ -299,10 +465,16 @@ def main() -> int:
     budget = YahooBudget.shared()
     cache = load_cache()
     jans = sorted(catalog, key=lambda j: -catalog[j]["price"])   # 高額商品から優先
-    yst = refresh_yahoo(jans, cache, budget, catalog)
+    cycle, started = start_or_continue_cycle(jans)
+    if started:
+        log.info("全件サイクル#%s を開始（対象 %d JAN）", cycle["cycle_no"], cycle["target_count"])
+    yst = refresh_yahoo(jans, cache, budget, catalog, cycle=cycle)
     yst["api_counts"] = budget.counts
     yst["daily_used"] = budget.state["used"]
     budget.save()
+    cycle = finish_cycle_run(cycle, catalog, cache, budget, yst)
+    yst["cycle"] = {k: cycle.get(k) for k in ("cycle_no", "started_at", "completed_at", "target_count",
+                                             "runs", "requests", "rate_limited", "progress")}
 
     both, uninvestigated = [], 0
     for jan in jans:

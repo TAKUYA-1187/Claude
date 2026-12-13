@@ -1,0 +1,35 @@
+name: Yahoo Cycle Kicker
+
+# 2026-12-07 指示 作業1-1・1-3:
+# GitHub の定期実行（schedule）は既定ブランチでしか動かないため、このファイルだけを既定ブランチに置き、
+# 毎時 claude/ledger-import の「Price Comparison Update」を cycle_only で起動する。
+# - Yahoo!は1回28件までなので、毎時の実行を積み重ねて全件サイクル（約6,200 JAN）を完走させる
+# - 起動と結果のコミットは GitHub Actions 自身のトークンで行う。Claude の定期セッションからの git push は不要
+#   （定期セッションで起きていた push 403 の影響を受けない）
+# 止めるとき: GitHub の Actions 画面でこのワークフローを「Disable workflow」にする
+
+on:
+  schedule:
+    - cron: "23 * * * *"     # 毎時23分（UTC）
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  kick:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Dispatch one cycle run on claude/ledger-import
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # 実行中・待機中のものがあれば重ねて起動しない
+          busy=$(gh run list --workflow price_comparison.yml --branch claude/ledger-import \
+                 --json status --jq '[.[] | select(.status=="in_progress" or .status=="queued")] | length')
+          if [ "$busy" != "0" ]; then echo "実行中のため今回は起動しない"; exit 0; fi
+          gh workflow run price_comparison.yml --ref claude/ledger-import \
+             -f cycle_only=true -f collect=false -f mode=buyback
+          echo "起動しました: $(date -u +%FT%TZ)"

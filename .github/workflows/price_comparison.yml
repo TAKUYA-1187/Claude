@@ -34,6 +34,11 @@ on:
         required: false
         default: true
         type: boolean
+      cycle_only:
+        description: "Yahoo!全件サイクルだけを進める（旧経路の比較処理を実行しない）。毎時の起動用"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -63,7 +68,7 @@ jobs:
       - name: Unit tests (ledger / recovery)
         run: |
           python -m unittest tests.test_recovery
-          cd ledger && python -m unittest test_ledger test_import
+          cd ledger && python -m unittest test_ledger test_import test_morning_report test_monthly_profit
 
       - name: Fetch Kaitorishouten new-item buyback prices and match Yahoo (recovery 2026-11-28)
         working-directory: price_comparison/scripts
@@ -73,9 +78,12 @@ jobs:
           POINT_RATE: ${{ vars.POINT_RATE || '0.05' }}
           YAHOO_DAILY_BUDGET: ${{ vars.YAHOO_DAILY_BUDGET || '5000' }}
           YAHOO_RUN_BUDGET: ${{ vars.YAHOO_RUN_BUDGET || '28' }}   # 実測で約30件目に429が出るため
+          YAHOO_MIN_INTERVAL: ${{ vars.YAHOO_MIN_INTERVAL || '3' }}  # 2026-12 全件サイクル: 間隔を広げて429を避ける
+          KAITORI_REUSE_HOURS: ${{ vars.KAITORI_REUSE_HOURS || '6' }} # 毎時実行でも買取商店へのアクセスは6時間に1回
         run: python kaitori_catalog.py
 
       - name: Run price comparison
+        if: ${{ github.event.inputs.cycle_only != 'true' }}
         continue-on-error: true   # 旧経路（OneDrive・楽天・Amazon）は未設定項目が多いため、失敗しても買取ルートを止めない
         env:
           AMAZON_ACCESS_KEY: ${{ secrets.AMAZON_ACCESS_KEY }}
@@ -121,6 +129,10 @@ jobs:
           if [ $code -ne 0 ] && [ $code -ne 1 ] && [ $code -ne 2 ]; then exit $code; fi
           exit 0
 
+      - name: Build morning report (new pipeline only; 36h guard)
+        working-directory: price_comparison/ledger
+        run: python morning_report.py --out-dir ../data/output
+
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -150,12 +162,19 @@ jobs:
                    price_comparison/data/output/kaitori_run_status.json \
                    price_comparison/data/state/yahoo_usage.json \
                    price_comparison/data/state/yahoo_price_cache.json \
-                   price_comparison/data/state/yahoo_rotation.json; do
+                   price_comparison/data/state/yahoo_rotation.json \
+                   price_comparison/data/state/yahoo_cycle.json \
+                   price_comparison/data/state/yahoo_cycle_targets.txt \
+                   price_comparison/data/state/yahoo_cycle_history.csv \
+                   price_comparison/data/state/yahoo_quota_log.csv \
+                   price_comparison/data/output/morning_report_latest.md \
+                   price_comparison/data/output/morning_report_latest.json; do
             if [ -f "$f" ]; then git add "$f"; fi
           done
           if ! git diff --cached --quiet; then
             git commit -m "chore: update profitable products list [skip ci]"
-            git push
+            # 毎時実行が重なったときのため、取り込み直して最大3回までpushする
+            for i in 1 2 3; do git push && break; git pull --rebase; done
           else
             echo "No changes to commit"
           fi

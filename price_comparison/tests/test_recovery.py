@@ -169,6 +169,65 @@ class CatalogTest(unittest.TestCase):
         row = next(csv.DictReader(open(self.kc.OUT_DIR / "kaitorishouten_all_latest.csv", encoding="utf-8-sig")))
         self.assertIn("単位違い", row["note"])
 
+    def test_full_cycle_completes_across_runs_and_logs_quota(self):
+        """作業1-1: 1回の予算を超える対象でも、実行を重ねて全件を判定し、完走日時と内訳を記録する"""
+        items = [{"id": i, "name": f"【テスト】{i}", "jan": jan, "price_new": {"amount": 10000 + i},
+                  "category": "家電"}
+                 for i, jan in enumerate(["4549995429213", "4549995429220", "4549995429206"], 1)]
+        hits = {"4549995429213": [{"janCode": "4549995429213", "price": 5000, "name": "Y"}],
+                "4549995429220": []}
+
+        def yahoo(url, params=None, timeout=None):
+            j = params["jan_code"]
+            if j == "4549995429206":
+                return Resp(400)          # 毎回失敗するJANでもサイクルは止まらない
+            return Resp(200, {"hits": hits[j]})
+        os.environ["YAHOO_RUN_BUDGET"] = "2"
+        try:
+            for _ in range(2):
+                yb.YahooBudget._instance = yb.YahooBudget(self.tmp / "u.json")
+                sess = mock.Mock(); sess.headers = {}
+                sess.get.side_effect = self.kaitori_pages([items])
+                with mock.patch("requests.Session", return_value=sess), mock.patch("requests.get", side_effect=yahoo):
+                    self.kc.main()
+        finally:
+            os.environ.pop("YAHOO_RUN_BUDGET")
+        c = json.loads((self.kc.STATE_DIR / "yahoo_cycle.json").read_text(encoding="utf-8"))
+        self.assertTrue(c["completed_at"])
+        self.assertEqual(c["runs"], 2)
+        p = c["progress"]
+        self.assertEqual((p["対象"], p["判定済み"], p["価格あり"], p["該当なし"], p["取得エラー"], p["未判定"]),
+                         (3, 3, 1, 1, 1, 0))
+        self.assertEqual(p["うち実質利益プラス"], 1)
+        import csv
+        log_rows = list(csv.DictReader(open(self.kc.STATE_DIR / "yahoo_quota_log.csv", encoding="utf-8-sig")))
+        self.assertEqual(len(log_rows), 2)
+        self.assertEqual([r["cycle_done"] for r in log_rows], ["2", "3"])
+        hist = list(csv.DictReader(open(self.kc.STATE_DIR / "yahoo_cycle_history.csv", encoding="utf-8-sig")))
+        self.assertEqual(hist[0]["判定済み"], "3")
+        # 完走直後は次サイクルを始めない（問い合わせなし）
+        yb.YahooBudget._instance = yb.YahooBudget(self.tmp / "u.json")
+        sess = mock.Mock(); sess.headers = {}
+        sess.get.side_effect = self.kaitori_pages([items])
+        with mock.patch("requests.Session", return_value=sess), mock.patch("requests.get", side_effect=yahoo) as g:
+            self.kc.main()
+        self.assertEqual(g.call_count, 0)
+
+    def test_catalog_reuse_within_hours(self):
+        items = [{"id": 1, "name": "【テスト】A", "jan": "4549995429213", "price_new": {"amount": 21500}}]
+        yahoo = Resp(200, {"hits": []})
+        sess = mock.Mock(); sess.headers = {}
+        sess.get.side_effect = self.kaitori_pages([items])
+        with mock.patch("requests.Session", return_value=sess), mock.patch("requests.get", return_value=yahoo):
+            self.kc.main()
+        self.kc.KAITORI_REUSE_HOURS = 6
+        sess2 = mock.Mock(); sess2.headers = {}
+        with mock.patch("requests.Session", return_value=sess2), mock.patch("requests.get", return_value=yahoo):
+            self.kc.main()
+        self.assertEqual(sess2.get.call_count, 0)        # 買取商店に再アクセスしない
+        st = json.loads(self.kc.STATUS_FILE.read_text(encoding="utf-8"))
+        self.assertIn("reused_from", st["kaitori"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)
