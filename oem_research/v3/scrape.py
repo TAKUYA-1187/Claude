@@ -219,6 +219,8 @@ def _cn_count(t):
 
 def _m1688_json(s):
     """2026-11 market page layout: one JSON object per offer card (price range = cheapest..dearest SKU)."""
+    if '{"productId":"' not in s and '{\\"productId\\":\\"' in s:  # 2026-12 layout: the JSON sits in an escaped JS string
+        s = s.replace('\\"', '"')
     starts = [m.start() for m in re.finditer(r'\{"productId":"\d+","rank":\d+', s)]
     out = []
     for k, i in enumerate(starts):
