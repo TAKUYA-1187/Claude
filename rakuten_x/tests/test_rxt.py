@@ -217,3 +217,16 @@ def test_import_doc():
 
 def test_import_unreadable_doc_is_reported():
     assert rxt.parse_doc("別の文書")[0] == [] and "1件も読めない" in rxt.parse_doc("別の文書")[1][-1]
+
+
+def test_lint_rejects_negated_pr_label():
+    """「PRなし」などの打ち消しは、PR表記として認めない。"""
+    for head in ("PRなし", "PR無し", "広告ではありません", "#PR じゃないです", "プロモーションではない"):
+        bad = rxt.lint(f"{head} 冬のおやつ 楽天市場 https://a.r10.to/abcd12")
+        assert "先頭にPR表記がない" in bad, head
+
+
+def test_lint_accepts_pr_label_forms():
+    for head in ("#PR", "＃PR", "PR｜", "PR:", "広告", "プロモーション"):
+        bad = rxt.lint(f"{head} 冬のおやつ 楽天市場 https://a.r10.to/abcd12")
+        assert "先頭にPR表記がない" not in bad, head

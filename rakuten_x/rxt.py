@@ -322,7 +322,8 @@ def lint(text: str, cand: dict | None = None, past: list[str] = (), useful: bool
         if links:
             bad.append("お役立ち投稿にリンクがある")
     else:
-        if not re.match(r"[#＃]?(PR|広告|プロモーション)(?![A-Za-z])", text.lstrip()):
+        # 「PRなし」「広告ではありません」のような打ち消しは、表記があることにしない
+        if not re.match(r"[#＃]?(PR|広告|プロモーション)(?![A-Za-z])(?!\s*(なし|無し|では|じゃ|でない|ではない))", text.lstrip()):
             bad.append("先頭にPR表記がない")
         if links != 1:
             bad.append(f"リンクが{links}本（1本にする）")
