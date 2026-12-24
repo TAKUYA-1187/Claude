@@ -1,5 +1,6 @@
 """楽天アフィリエイトX運用の補助ツール（標準ライブラリのみ・通信なし・投稿しない）。
 
+  python rxt.py import dotの納品.txt --out 候補.csv      （Googleドキュメントをテキストで保存したもの）
   python rxt.py check  候補.csv --date 2026-12-25 [--ledger 台帳.csv] --out out/
   python rxt.py draft  候補.csv --date 2026-12-25 [--ledger 台帳.csv] --out out/
   python rxt.py lint   投稿文.txt [--price 3980] [--useful]
@@ -126,6 +127,53 @@ def same_product(a: str, b: str) -> bool:
         return True
     x, y = norm_name(a), norm_name(b)
     return bool(x and y) and SequenceMatcher(None, x, y).ratio() >= C["名称類似しきい値"]
+
+
+# ---------- dotの納品文書の取り込み ----------
+CAND_COLS = (HERE / "templates" / "候補.csv").read_text(encoding="utf-8").strip().split(",")
+
+
+def parse_doc(text: str) -> tuple[list[dict], list[str]]:
+    """「01 商品名｜店」「事実：価格／★評価／件数」「A：」「B：」「商品 URL」「価格 URL」の形を候補CSVの行にする。
+
+    読めなかった項目は空欄のままにし、2つ目の戻り値で知らせる。
+    """
+    text = unicodedata.normalize("NFKC", text.lstrip("\ufeff")).replace("\\_", "_").replace("|", "｜")
+    day = re.search(r"対象[::]\s*(\d{4})年(\d{1,2})月(\d{1,2})日", text)
+    seen = re.search(r"調査[::]\s*(\d{4})年(\d{1,2})月(\d{1,2})日\s*(\d{1,2}:\d{2})", text)
+    day = f"{int(day[1])}-{int(day[2]):02d}-{int(day[3]):02d}" if day else ""
+    seen = f"{int(seen[1])}-{int(seen[2]):02d}-{int(seen[3]):02d} {seen[4].zfill(5)}" if seen else ""
+    # 商品欄だけを読む（お役立ち案も「01」で始まるため、「事実:」が続くものに限る）
+    heads = list(re.finditer(r"(?m)^(?:#+\s*)?(\d{2})\s+(.+)\n+\s*事実[::]", text))
+    rows, notes = [], [f"{n}が読めない" for n, v in (("対象日", day), ("調査日時", seen)) if not v]
+    for i, h in enumerate(heads):
+        body = text[h.start():heads[i + 1].start() if i + 1 < len(heads) else len(text)]
+        body = re.split(r"(?m)^(?:#+\s*)?[B-D]｜", body)[0]
+        line = lambda label: (re.search(rf"(?m)^{label}[::]\s*(.+)$", body) or ["", ""])[1].strip()
+        fact, unsure = line("事実"), line("未確認")
+        name, _, shop = h[2].strip().partition("｜")
+        price = re.search(r"([\d,]+)円(\s*[~〜])?", fact)
+        star, cnt = re.search(r"★\s*([\d.]+)", fact), re.search(r"([\d,]+)件", fact)
+        url = re.search(r"(?m)^商品\s+(https?://\S+)", body)
+        src = re.search(r"(?m)^価格\s+(https?://\S+)", body)
+        num_id = re.search(r"/daily/(\d+)", src[1]) if src else None
+        genre = RULES["ランキング番号"].get(num_id[1], "") if num_id else ""
+        limits = [x for x in fact.split("。") if re.search(r"まで|締切|期間限定", x)]
+        rid = f"D{day[5:7]}{day[8:]}-{h[1]}"
+        said = re.search(r"料率ジャンル\s*(\d+)%", fact)
+        if said and RULES["ジャンル料率"].get(genre) != int(said[1]):
+            notes.append(f"{rid}：文書の料率{said[1]}%と料率表が合わない（{genre or 'ジャンル不明'}）")
+        row = {"候補ID": rid, "対象日": day, "商品名": name.strip(), "ショップ": shop.strip(), "ジャンル": genre,
+               "商品URL": url[1] if url else "", "価格": price[1].replace(",", "") if price else "",
+               "価格種別": "最低表示" if price and price[2] else "通常", "評価": star[1] if star else "",
+               "レビュー数": cnt[1].replace(",", "") if cnt else "", "価格確認日時": seen, "価格出典": src[1] if src else "",
+               "案A": line("A"), "案B": line("B"),
+               "注意事項": "。".join([f"期限：{x.strip()}" for x in limits] + ([unsure.rstrip("。")] if unsure else []))}
+        rows.append(row)
+        notes += [f"{rid}：{k}が読めない" for k in ("商品URL", "価格", "評価", "レビュー数", "ジャンル", "案A", "案B") if not row[k]]
+    if not rows:
+        notes.append("商品候補を1件も読めない")
+    return rows, notes
 
 
 # ---------- 候補チェック ----------
@@ -451,6 +499,9 @@ def main(argv=None) -> int:
         s.add_argument("--date", required=True, type=dt.date.fromisoformat)
         s.add_argument("--ledger")
         s.add_argument("--out", default="out", type=Path)
+    s = sub.add_parser("import")
+    s.add_argument("doc")
+    s.add_argument("--out", required=True, type=Path)
     s = sub.add_parser("lint")
     s.add_argument("file")
     s.add_argument("--price")
@@ -461,6 +512,11 @@ def main(argv=None) -> int:
     s.add_argument("--out", default="out", type=Path)
     a = ap.parse_args(argv)
 
+    if a.cmd == "import":
+        rows, notes = parse_doc(Path(a.doc).read_text(encoding="utf-8-sig"))
+        write_csv(a.out, rows, CAND_COLS)
+        print(f"{len(rows)}件を取り込み", *notes, sep="\n- ")
+        return 1 if notes else 0
     if a.cmd == "lint":
         text = Path(a.file).read_text(encoding="utf-8")
         bad = lint(text, {"価格": a.price}, useful=a.useful)
