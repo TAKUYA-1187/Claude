@@ -1,0 +1,490 @@
+"""楽天アフィリエイトX運用の補助ツール（標準ライブラリのみ・通信なし・投稿しない）。
+
+  python rxt.py check  候補.csv --date 2026-12-25 [--ledger 台帳.csv] --out out/
+  python rxt.py draft  候補.csv --date 2026-12-25 [--ledger 台帳.csv] --out out/
+  python rxt.py lint   投稿文.txt [--price 3980] [--useful]
+  python rxt.py report 台帳.csv --week 2026-12-28 --out out/
+
+空欄は「未確認・未取得」として扱い、0 とは区別する。
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import datetime as dt
+import json
+import math
+import re
+import sys
+import unicodedata
+import urllib.parse
+from difflib import SequenceMatcher
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+RULES = json.loads((HERE / "rules.json").read_text(encoding="utf-8"))
+C = RULES["基準"]
+LINK_SLOT = "［Museが発行したX用リンク］"
+RAKUTEN_LINK_HOSTS = {"a.r10.to", "hb.afl.rakuten.co.jp"}
+
+# 台帳の列名のゆれ。左が標準名
+ALIASES = {
+    "投稿ID": ["ID", "post_id"], "公開日時": ["投稿日時", "実投稿日時JST", "公開日時JST", "日時"],
+    "種別": ["区分"], "型": ["成功者型", "投稿型"], "商品名": ["商品"],
+    "商品URL": ["楽天商品URL", "元URL", "商品ページURL"], "本文": ["投稿文", "投稿本文"],
+    "公開URL": ["投稿URL", "XのURL", "XURL"], "表示数": ["表示", "インプレッション", "imp"],
+    "クリック数": ["クリック", "リンククリック"], "成果件数": ["成約", "成約数", "発生件数"],
+    "発生報酬": ["発生"], "確定報酬": ["確定"], "計測日時": ["確認日時"],
+}
+
+
+# ---------- 読み取り ----------
+def read_csv(path) -> list[dict]:
+    raw = Path(path).read_bytes()
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw.decode("cp932")
+    rows = list(csv.DictReader(text.splitlines(keepends=True)))
+    return [{(k or "").strip(): (v or "").strip() if not isinstance(v, list) else v for k, v in r.items()} for r in rows]
+
+
+def write_csv(path: Path, rows: list[dict], cols: list[str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8-sig", newline="") as f:
+        w = csv.DictWriter(f, cols, extrasaction="ignore")
+        w.writeheader()
+        w.writerows(rows)
+
+
+def read_ledger(path) -> list[dict]:
+    rows = read_csv(path)
+    out = []
+    for r in rows:
+        n = dict(r)
+        for std, alts in ALIASES.items():
+            if std not in n:
+                n[std] = next((r[a] for a in alts if a in r), "")
+        out.append(n)
+    if rows and not any(k in rows[0] for k in ("公開日時", *ALIASES["公開日時"])):
+        raise SystemExit("台帳に「公開日時」にあたる列がありません。templates/台帳.csv の列名に合わせてください")
+    return out
+
+
+def num(s) -> float | None:
+    """数値にする。空欄・読めない値は None（0 にしない）。"""
+    s = unicodedata.normalize("NFKC", str(s or "")).replace(",", "").replace("円", "").replace("¥", "").replace("件", "").strip()
+    s = s.rstrip("~〜%")
+    return float(s) if re.fullmatch(r"-?\d+(\.\d+)?", s) else None
+
+
+def when(s) -> dt.datetime | None:
+    s = str(s or "").strip().replace("/", "-").replace("T", " ").replace(" JST", "")
+    s = re.sub(r"\+09:?00$", "", s)
+    for f in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+        try:
+            return dt.datetime.strptime(s, f)
+        except ValueError:
+            pass
+    return None
+
+
+# ---------- 商品の同定 ----------
+def item_key(url: str) -> str | None:
+    """楽天の商品URLを「店/商品番号」にする。広告リンクは包みを外す。短縮リンクは特定できないので None。"""
+    for _ in range(4):
+        p = urllib.parse.urlsplit((url or "").strip())
+        host = p.netloc.lower()
+        if host == "hb.afl.rakuten.co.jp":
+            q = urllib.parse.parse_qs(p.query)
+            url = (q.get("pc") or q.get("m") or [""])[0]
+            continue
+        if host in ("item.rakuten.co.jp", "m.rakuten.co.jp"):
+            seg = [x for x in urllib.parse.unquote(p.path).split("/") if x]
+            if len(seg) >= 2:
+                return f"{seg[0]}/{seg[1]}".lower()
+        if host == "books.rakuten.co.jp":
+            m = re.match(r"/rb/(\d+)", p.path)
+            if m:
+                return f"books/{m.group(1)}"
+        return None
+    return None
+
+
+def norm_name(s: str) -> str:
+    return re.sub(r"[^0-9a-zぁ-んァ-ヶ一-龠ー]", "", unicodedata.normalize("NFKC", s or "").lower())
+
+
+def models(s: str) -> set[str]:
+    """型番らしい語（英字と数字を含む5文字以上）。"""
+    s = unicodedata.normalize("NFKC", s or "").upper()
+    return {t.replace("-", "") for t in re.findall(r"[A-Z0-9][A-Z0-9-]{4,}", s) if re.search(r"[A-Z]", t) and re.search(r"\d", t)}
+
+
+def same_product(a: str, b: str) -> bool:
+    if models(a) & models(b):
+        return True
+    x, y = norm_name(a), norm_name(b)
+    return bool(x and y) and SequenceMatcher(None, x, y).ratio() >= C["名称類似しきい値"]
+
+
+# ---------- 候補チェック ----------
+def day_plan(day: dt.date) -> tuple[int, int]:
+    """(商品投稿数, お役立ち投稿数)"""
+    sale = any(a <= day.isoformat() <= b for a, b in RULES["セール期間"])
+    return (5, 0) if sale or day.day % 5 == 0 else (4, 1)
+
+
+def rate_of(r: dict, day: dt.date) -> tuple[float | None, int, str]:
+    """(料率%, 優先段 0=料率アップ確認済み 1=4%ジャンル 2=その他, 説明)"""
+    base = RULES["ジャンル料率"].get(r.get("ジャンル", ""))
+    up, seen = num(r.get("料率アップ")), when(r.get("料率アップ確認日時"))
+    if up:
+        # 料率は毎日0時に更新されるため、投稿日当日の確認だけを「確認済み」とする
+        if seen and seen.date() == day:
+            return up, 0, f"料率アップ{up:g}%（確認済み）"
+        note = f"料率アップ{up:g}%は投稿日当日の確認なし"
+    else:
+        note = "料率アップ未確認"
+    if base is None:
+        return None, 2, f"ジャンル不明・{note}"
+    return base, 1 if base >= 4 else 2, f"ジャンル{base}%・{note}"
+
+
+def score(price, rate, rating, reviews, up_confirmed) -> tuple[float, float | None]:
+    """100点満点＝想定報酬40・評価20・レビュー20・価格帯20。想定報酬は表示価格×料率の目安。"""
+    reward = None
+    if price is not None and rate is not None:
+        reward = price * rate / 100
+        if not up_confirmed:
+            reward = min(reward, RULES["報酬上限_1個"])
+    s = 40 * min((reward or 0) / 320, 1)  # 320円＝8,000円×4%で満点
+    s += 20 * max(0, min(((rating or 0) - C["評価下限"]) / (5 - C["評価下限"]), 1))
+    rv = reviews or 0
+    s += 20 * max(0, min(math.log10(max(rv, 1) / C["レビュー下限"]) / math.log10(20), 1))  # 1万件で満点
+    if price is not None and C["価格下限"] <= price <= C["価格上限"]:
+        s += 20
+    return round(s, 1), None if reward is None else round(reward)
+
+
+def check(cands: list[dict], ledger: list[dict] | None, day: dt.date) -> list[dict]:
+    posted = [p for p in ledger or [] if p.get("種別") != "お役立ち" and when(p.get("公開日時"))]
+    unknown_links = sum(1 for p in posted if not item_key(p.get("商品URL")) and not p.get("商品名"))
+    out, seen = [], []
+    for r in cands:
+        ng, warn = [], []
+        key, name = item_key(r.get("商品URL")), r.get("商品名", "")
+        price, rating, reviews = num(r.get("価格")), num(r.get("評価")), num(r.get("レビュー数"))
+        rate, tier, rate_note = rate_of(r, day)
+
+        # 重複
+        if not key:
+            ng.append("商品URLから楽天の商品を特定できない")
+        for k2, n2, id2 in seen:
+            if key and key == k2:
+                ng.append(f"候補内で重複（{id2}）")
+                break
+            if same_product(name, n2):
+                warn.append(f"候補内に同じ商品の疑い（{id2}）")
+                break
+        seen.append((key, name, r.get("候補ID", "")))
+        if ledger is None:
+            dup = "未照合（台帳なし）"
+        else:
+            dup = "重複なし"
+            for p in sorted(posted, key=lambda p: when(p["公開日時"]), reverse=True):
+                days = (day - when(p["公開日時"]).date()).days
+                if days >= C["再掲禁止日数"]:
+                    continue
+                if key and key == item_key(p.get("商品URL")):
+                    dup = f"重複（{p.get('投稿ID')}・{days}日前）"
+                    ng.append(f"投稿済み商品：{p.get('投稿ID')}")
+                    break
+                if same_product(name, p.get("商品名", "")):
+                    dup = f"重複の疑い（{p.get('投稿ID')}）"
+                    warn.append(f"投稿済み商品と同じ疑い：{p.get('投稿ID')}")
+                    break
+            if dup == "重複なし" and unknown_links:
+                dup = f"一部未照合（商品を特定できない投稿{unknown_links}件）"
+
+        # 基準
+        for label, v, lo in (("評価", rating, C["評価下限"]), ("レビュー数", reviews, C["レビュー下限"])):
+            if v is None:
+                ng.append(f"{label}が未記入")
+            elif v < lo:
+                ng.append(f"{label}{v:g}が基準{lo:g}未満")
+        if price is None:
+            ng.append("価格が未記入")
+        elif not C["価格下限"] <= price <= C["価格上限"]:
+            warn.append(f"価格{price:,.0f}円が目安{C['価格下限']:,}〜{C['価格上限']:,}円の外")
+        if r.get("価格種別") == "最低表示":
+            warn.append("価格は最低表示額（選択肢ごとの価格を確認）")
+        if rate is None:
+            warn.append("ジャンルが料率表にない")
+
+        # 投稿前にMuseが実画面で埋める項目
+        todo = []
+        if r.get("在庫確認") != "あり":
+            todo.append("在庫")
+        t = when(r.get("価格確認日時"))
+        if not t or t.date() != day or r.get("価格種別") == "最低表示":  # 価格は投稿日当日の確認を必須にする
+            todo.append("価格")
+        if tier != 0:
+            todo.append("料率アップの有無")
+        todo.append("成果対象店舗か")
+        s, reward = score(price, rate, rating, reviews, tier == 0)
+        out.append({**r, "商品キー": key or "", "判定": "除外" if ng else "条件付き" if warn else "適合",
+                    "優先段": tier, "スコア": s, "想定報酬_目安円": "" if reward is None else reward, "料率": rate_note,
+                    "重複": dup, "除外理由": "／".join(ng), "注意": "／".join(warn), "投稿前にMuseが確認": "・".join(todo)})
+    rank = {"適合": 0, "条件付き": 1, "除外": 2}
+    in_band = lambda r: "目安" not in r["注意"]
+    out.sort(key=lambda r: (r["判定"] == "除外", r["優先段"], not in_band(r), rank[r["判定"]], -r["スコア"]))
+    for i, r in enumerate(out, 1):
+        r["順位"] = i if r["判定"] != "除外" else ""
+    return out
+
+
+CHECK_COLS = ["順位", "候補ID", "判定", "商品名", "スコア", "優先段", "想定報酬_目安円", "価格", "価格種別", "評価", "レビュー数",
+              "ジャンル", "料率", "重複", "除外理由", "注意", "投稿前にMuseが確認", "商品キー", "商品URL"]
+
+
+# ---------- 投稿文 ----------
+def x_len(text: str) -> int:
+    """Xの文字数（日本語2・英数1・URL23。280以内）。リンク欄は23で数える。"""
+    text = unicodedata.normalize("NFC", text).replace(LINK_SLOT, "https://a.r10.to/x")
+    urls = re.findall(r"https?://[!-~]+", text)
+    rest = re.sub(r"https?://[!-~]+", "", text)
+    return 23 * len(urls) + sum(1 if o <= 4351 or 8192 <= o <= 8205 or 8208 <= o <= 8223 or 8242 <= o <= 8247 else 2 for o in map(ord, rest))
+
+
+def lint(text: str, cand: dict | None = None, past: list[str] = (), useful: bool = False) -> list[str]:
+    """公開前の機械点検。問題の一覧を返す（空なら合格）。内容の正しさは保証しない。"""
+    bad = []
+    flat = unicodedata.normalize("NFKC", text)
+    urls = re.findall(r"https?://[!-~]+", text)
+    n = x_len(text)
+    if n > 280:
+        bad.append(f"文字数超過 {n}/280")
+    for label, pat in RULES["禁止表現"]:
+        m = re.search(pat, flat, re.I)
+        if m:
+            bad.append(f"{label}：「{m.group(0)}」")
+    links = len(urls) + text.count(LINK_SLOT)
+    if useful:
+        if links:
+            bad.append("お役立ち投稿にリンクがある")
+    else:
+        if not re.match(r"[#＃]?(PR|広告|プロモーション)(?![A-Za-z])", text.lstrip()):
+            bad.append("先頭にPR表記がない")
+        if links != 1:
+            bad.append(f"リンクが{links}本（1本にする）")
+        for u in urls:
+            if urllib.parse.urlsplit(u).netloc.lower() not in RAKUTEN_LINK_HOSTS:
+                bad.append(f"楽天が発行したリンクではない：{u}")
+        if "楽天" not in re.sub(r"https?://\S+", "", text):
+            bad.append("リンク先が楽天と分からない")
+    prices = [int(p.replace(",", "")) for p in re.findall(r"(\d[\d,]*)円", flat)]
+    if prices and not useful:
+        ref = num((cand or {}).get("価格"))
+        if ref is None or any(p != ref for p in prices):
+            bad.append("本文の価格が確認済み価格と一致しない")
+        if not re.search(r"\d{1,2}/\d{1,2}.{0,8}(時点|確認)", flat):
+            bad.append("価格に確認日時がない")
+    core = lambda s: re.sub(r"https?://\S+|\s|[#＃]PR|" + re.escape(LINK_SLOT), "", s)
+    for old in past:
+        if core(old) and SequenceMatcher(None, core(text), core(old), autojunk=False).ratio() >= C["本文類似しきい値"]:
+            bad.append("過去・同日の投稿と似すぎている")
+            break
+    return bad
+
+
+def build(cand: dict, body: str, day: dt.date) -> str:
+    """PR→本文→商品名→価格（当日確認済みの時だけ）→リンク。長ければ商品名を縮める。"""
+    price_line = ""
+    t = when(cand.get("価格確認日時"))
+    if t and t.date() == day and cand.get("価格種別") != "最低表示" and num(cand.get("価格")):
+        price_line = f"{num(cand['価格']):,.0f}円（{t.month}/{t.day} {t:%H:%M}時点・税込、変動あり）\n"
+    name = cand.get("短縮名") or cand.get("商品名", "")
+    while True:
+        text = f"#PR\n{body.strip()}\n\n{name}\n{price_line}楽天市場で詳細を見る\n{LINK_SLOT}"
+        if x_len(text) <= 280 or len(name) <= 12:
+            return text
+        name = name.rstrip("…")[:-2] + "…"
+
+
+def drafts(checked: list[dict], day: dt.date, past: list[str]) -> list[dict]:
+    """採用順に、案A・案Bのうち点検に通った方を1本だけ選ぶ。通らなければ理由を残す。"""
+    want, _ = day_plan(day)
+    out, texts = [], list(past)
+    for r in checked:
+        if r["判定"] == "除外":
+            continue
+        tried, pick = [], None
+        for v in "AB":
+            if not r.get(f"案{v}"):
+                continue
+            text = build(r, r[f"案{v}"], day)
+            bad = lint(text, r, texts)
+            if not bad:
+                pick = (v, text)
+                break
+            tried.append((v, text, bad))
+        d = {"候補ID": r["候補ID"], "商品名": r["商品名"], "判定": r["判定"], "注意": r["注意"], "確認": r["投稿前にMuseが確認"], "注意事項": r.get("注意事項", "")}
+        if pick:
+            texts.append(pick[1])
+            picked = sum(1 for x in out if x["結果"] == "合格")
+            d.update(案=pick[0], 本文=pick[1], 文字数=x_len(pick[1]), 結果="合格", 枠="当日枠" if picked < want else "予備")
+        else:
+            v, text, bad = tried[0] if tried else ("-", "", ["案A・案Bが空欄"])
+            d.update(案=v, 本文=text, 文字数=x_len(text), 結果="要修正：" + "／".join(bad), 枠="-")
+        out.append(d)
+    return out
+
+
+def drafts_md(ds: list[dict], day: dt.date) -> str:
+    want, useful = day_plan(day)
+    ok = sum(1 for d in ds if d["結果"] == "合格")
+    md = [f"# {day} 投稿ドラフト（未投稿）", "", f"必要数：商品{want}・お役立ち{useful}。機械点検に合格：{ok}本。",
+          "公開前にMuseが実画面の確認とリンク発行を行う。合格は形式の点検結果で、内容の正しさは保証しない。"]
+    for d in ds:
+        md += ["", f"## {d['候補ID']} {d['商品名']}（案{d['案']}・{d['枠']}・{d['文字数']}/280）", f"- 点検：{d['結果']}", f"- 判定：{d['判定']}　{d['注意']}",
+               f"- 投稿前に確認：{d['確認']}"]
+        if d["注意事項"]:
+            md.append(f"- 商品ごとの注意：{d['注意事項']}")
+        md += ["", "```", d["本文"], "```"]
+    return "\n".join(md) + "\n"
+
+
+# ---------- 台帳集計 ----------
+def tally(rows: list[dict]) -> dict:
+    """計測値があるものだけを合計する。率は、分母と分子の両方がある投稿だけで計算する。"""
+    v = {k: [num(r.get(k)) for r in rows] for k in ("表示数", "クリック数", "成果件数", "発生報酬", "確定報酬")}
+    total = lambda k: sum(x for x in v[k] if x is not None) if any(x is not None for x in v[k]) else None
+
+    def ratio(a, b):
+        ps = [(x, y) for x, y in zip(v[a], v[b]) if x is not None and y is not None]
+        den = sum(y for _, y in ps)
+        return sum(x for x, _ in ps) / den if den else None
+    return {"投稿数": len(rows), "計測済み": sum(x is not None for x in v["表示数"]), **{k: total(k) for k in v},
+            "CTR": ratio("クリック数", "表示数"), "CVR": ratio("成果件数", "クリック数")}
+
+
+def show(x, kind="") -> str:
+    if x is None:
+        return "未取得"
+    return f"{x * 100:.2f}%" if kind == "%" else f"{x:,.0f}"
+
+
+def report(ledger: list[dict], monday: dt.date) -> str:
+    end = monday + dt.timedelta(days=6)
+    week = [r for r in ledger if when(r.get("公開日時")) and monday <= when(r["公開日時"]).date() <= end]
+    prev = [r for r in ledger if when(r.get("公開日時")) and monday - dt.timedelta(days=7) <= when(r["公開日時"]).date() < monday]
+    t, p = tally(week), tally(prev)
+    md = [f"# 週次レポート {monday}〜{end}", "", "| 指標 | 今週 | 前週 |", "|---|---:|---:|"]
+    for k in ("投稿数", "計測済み", "表示数", "クリック数", "成果件数", "発生報酬", "確定報酬"):
+        md.append(f"| {k} | {show(t[k])} | {show(p[k]) if prev else '記録なし'} |")
+    for k in ("CTR", "CVR"):
+        md.append(f"| {k} | {show(t[k], '%')} | {show(p[k], '%') if prev else '記録なし'} |")
+    md += ["", "未取得は0ではない。CTR・CVRは、両方の数値がそろった投稿だけで計算している。"]
+
+    for axis in ("型", "ジャンル", "時間帯"):
+        groups: dict[str, list] = {}
+        for r in week:
+            k = f"{when(r['公開日時']).hour:02d}時台" if axis == "時間帯" else r.get(axis) or "未記入"
+            groups.setdefault(k, []).append(r)
+        md += ["", f"## {axis}別", "", f"| {axis} | 投稿 | 表示 | クリック | CTR | 発生報酬 | 判断 |", "|---|---:|---:|---:|---:|---:|---|"]
+        for k, rs in sorted(groups.items(), key=lambda kv: -(tally(kv[1])["CTR"] or -1)):
+            g = tally(rs)
+            enough = (g["表示数"] or 0) >= C["判断に必要な表示数"] and (g["クリック数"] or 0) >= C["判断に必要なクリック数"]
+            md.append(f"| {k} | {g['投稿数']} | {show(g['表示数'])} | {show(g['クリック数'])} | {show(g['CTR'], '%')} | {show(g['発生報酬'])} | {'比較できる' if enough else '件数不足・保留'} |")
+
+    issues = audit(ledger, monday, end)
+    md += ["", "## 台帳の点検", ""] + ([f"- {i}" for i in issues] or ["- 指摘なし"])
+    return "\n".join(md) + "\n"
+
+
+def audit(ledger: list[dict], start: dt.date, end: dt.date) -> list[str]:
+    out = []
+    bad = [r.get("投稿ID") or "ID空欄" for r in ledger if not when(r.get("公開日時"))]
+    if bad:
+        out.append(f"公開日時が読めず集計に入らない：{', '.join(bad)}")
+    for col in ("投稿ID", "公開URL"):
+        vals = [r.get(col) for r in ledger if r.get(col)]
+        dup = sorted({v for v in vals if vals.count(v) > 1})
+        if dup:
+            out.append(f"{col}の重複：{', '.join(dup)}")
+    rows = sorted((r for r in ledger if when(r.get("公開日時"))), key=lambda r: when(r["公開日時"]))
+    last: dict[str, dict] = {}
+    for r in rows:
+        k = item_key(r.get("商品URL"))
+        if k:
+            if k in last and (when(r["公開日時"]) - when(last[k]["公開日時"])).days < C["再掲禁止日数"]:
+                out.append(f"同じ商品を{C['再掲禁止日数']}日以内に再掲：{last[k].get('投稿ID')} と {r.get('投稿ID')}（{k}）")
+            last[k] = r
+    inweek = [r for r in rows if start <= when(r["公開日時"]).date() <= end]
+    for r in inweek:
+        rid = r.get("投稿ID") or "ID空欄"
+        if not r.get("公開URL"):
+            out.append(f"{rid}：公開URLなし（公開の確認が取れない）")
+        if r.get("本文"):
+            for b in lint(r["本文"], r, useful=r.get("種別") == "お役立ち"):
+                out.append(f"{rid}：{b}")
+        i, c = num(r.get("表示数")), num(r.get("クリック数"))
+        if i is not None and c is not None and c > i:
+            out.append(f"{rid}：クリック数が表示数より多い")
+    for n in range((end - start).days + 1):
+        d = start + dt.timedelta(days=n)
+        rs = [r for r in inweek if when(r["公開日時"]).date() == d]
+        u = sum(r.get("種別") == "お役立ち" for r in rs)
+        if (len(rs) - u, u) != day_plan(d):
+            out.append(f"{d}：実績 商品{len(rs) - u}・お役立ち{u}（計画 商品{day_plan(d)[0]}・お役立ち{day_plan(d)[1]}）")
+    return out
+
+
+# ---------- コマンド ----------
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for c in ("check", "draft"):
+        s = sub.add_parser(c)
+        s.add_argument("candidates")
+        s.add_argument("--date", required=True, type=dt.date.fromisoformat)
+        s.add_argument("--ledger")
+        s.add_argument("--out", default="out", type=Path)
+    s = sub.add_parser("lint")
+    s.add_argument("file")
+    s.add_argument("--price")
+    s.add_argument("--useful", action="store_true")
+    s = sub.add_parser("report")
+    s.add_argument("ledger")
+    s.add_argument("--week", required=True, type=dt.date.fromisoformat, help="週の月曜日")
+    s.add_argument("--out", default="out", type=Path)
+    a = ap.parse_args(argv)
+
+    if a.cmd == "lint":
+        text = Path(a.file).read_text(encoding="utf-8")
+        bad = lint(text, {"価格": a.price}, useful=a.useful)
+        print(f"{x_len(text)}/280", "合格" if not bad else "要修正：" + "／".join(bad))
+        return 1 if bad else 0
+    if a.cmd == "report":
+        if a.week.weekday():
+            ap.error("--week には月曜日の日付を指定してください")
+        a.out.mkdir(parents=True, exist_ok=True)
+        dest = a.out / f"週次レポート_{a.week}.md"
+        dest.write_text(report(read_ledger(a.ledger), a.week), encoding="utf-8")
+        print(dest)
+        return 0
+    led = read_ledger(a.ledger) if a.ledger else None
+    res = check(read_csv(a.candidates), led, a.date)
+    write_csv(a.out / f"候補チェック_{a.date}.csv", res, CHECK_COLS)
+    count = {k: sum(r["判定"] == k for r in res) for k in ("適合", "条件付き", "除外")}
+    print(f"候補{len(res)}件", count, "台帳照合:", "あり" if led is not None else "なし")
+    if a.cmd == "draft":
+        ds = drafts(res, a.date, [r["本文"] for r in led or [] if r.get("本文")])
+        (a.out / f"投稿ドラフト_{a.date}.md").write_text(drafts_md(ds, a.date), encoding="utf-8")
+        print("ドラフト合格", sum(d["結果"] == "合格" for d in ds), "/", len(ds))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

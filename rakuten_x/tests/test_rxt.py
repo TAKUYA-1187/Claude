@@ -1,0 +1,181 @@
+import datetime as dt
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import rxt
+
+DAY = dt.date(2026, 12, 25)
+OK = "#PR\n年末の台所を整えたい人へ。\n\n保存容器\n楽天市場で詳細を見る\nhttps://a.r10.to/abc"
+
+
+def cand(**k):
+    return {"候補ID": "X1", "商品名": "保存容器セット", "ジャンル": "食品", "商品URL": "https://item.rakuten.co.jp/shop/a1/", "価格": "4,000",
+            "価格種別": "通常", "評価": "4.6", "レビュー数": "1,200", "価格確認日時": "2026-12-25 07:00", "在庫確認": "あり", "案A": "容量を比べて選ぶ。", **k}
+
+
+def one(ledger=None, **k):
+    return rxt.check([cand(**k)], ledger, DAY)[0]
+
+
+def post(**k):
+    return {"投稿ID": "P1", "公開日時": "2026-12-24 12:00", "種別": "商品", "商品名": "別の品", "商品URL": "https://item.rakuten.co.jp/s/z/",
+            "公開URL": "https://x.com/a/status/1", **k}
+
+
+# --- 商品の同定と重複 ---
+@pytest.mark.parametrize("url,key", [
+    ("https://item.rakuten.co.jp/Shop/A1/?scid=x#r", "shop/a1"),
+    ("https://hb.afl.rakuten.co.jp/hgc/zzz/?pc=https%3A%2F%2Fitem.rakuten.co.jp%2Fshop%2Fa1%2F&m=x", "shop/a1"),
+    ("https://books.rakuten.co.jp/rb/18526192/?l-id=1", "books/18526192"),
+    ("https://a.r10.to/abc", None), ("", None), ("https://item.rakuten.co.jp/shop/", None), ("https://example.com/shop/a1/", None)])
+def test_item_key(url, key):
+    assert rxt.item_key(url) == key
+
+
+def test_duplicate_against_ledger():
+    r = one([post(商品URL="https://item.rakuten.co.jp/shop/a1/?s-id=9")])
+    assert r["判定"] == "除外" and "P1" in r["重複"]
+
+
+def test_repost_allowed_after_window():
+    assert one([post(商品URL="https://item.rakuten.co.jp/shop/a1/", 公開日時="2026-11-25 12:00")])["重複"] == "重複なし"
+    assert "重複（" in one([post(商品URL="https://item.rakuten.co.jp/shop/a1/", 公開日時="2026-11-26 12:00")])["重複"]
+
+
+def test_same_model_other_shop_is_suspect_not_excluded():
+    r = one([post(商品名="COSORI CAF-DC601 別店")], 商品名="ノンフライヤー CAF-DC601 6L")
+    assert r["判定"] == "条件付き" and "疑い" in r["重複"]
+
+
+def test_no_ledger_and_unresolvable_link_are_not_called_clean():
+    assert "未照合" in one(None)["重複"]
+    assert "一部未照合" in one([post(商品URL="https://a.r10.to/abc", 商品名="")])["重複"]
+
+
+def test_duplicate_within_candidates():
+    rs = rxt.check([cand(), cand(候補ID="X2")], [], DAY)
+    assert [r["判定"] for r in rs].count("除外") == 1
+
+
+# --- 基準 ---
+@pytest.mark.parametrize("k,verdict", [
+    ({"評価": "4.3"}, "適合"), ({"評価": "4.29"}, "除外"), ({"評価": ""}, "除外"),
+    ({"レビュー数": "500"}, "適合"), ({"レビュー数": "499"}, "除外"),
+    ({"価格": "3000"}, "適合"), ({"価格": "2999"}, "条件付き"), ({"価格": "8000"}, "適合"), ({"価格": "8001"}, "条件付き"),
+    ({"価格": ""}, "除外"), ({"価格種別": "最低表示"}, "条件付き"), ({"ジャンル": "なぞ"}, "条件付き")])
+def test_criteria(k, verdict):
+    assert one([], **k)["判定"] == verdict
+
+
+def test_rate_up_needs_same_day_confirmation():
+    assert one([], 料率アップ="10", 料率アップ確認日時="2026-12-25 07:00")["優先段"] == 0
+    assert one([], 料率アップ="10", 料率アップ確認日時="2026-12-24 23:00")["優先段"] == 1
+    assert one([], 料率アップ="10")["優先段"] == 1
+
+
+def test_price_must_be_checked_on_the_day():
+    assert "価格" in one([], 価格確認日時="2026-12-24 23:59")["投稿前にMuseが確認"]
+    assert "価格" not in one([])["投稿前にMuseが確認"]
+
+
+def test_order_is_rate_up_then_4_percent():
+    rs = rxt.check([cand(候補ID="家電", 商品名="炊飯器", ジャンル="家電", 商品URL="https://item.rakuten.co.jp/s/1/", 評価="5"),
+                    cand(候補ID="食品", 商品名="お米", 商品URL="https://item.rakuten.co.jp/s/2/"),
+                    cand(候補ID="UP", 商品名="毛布", ジャンル="家電", 商品URL="https://item.rakuten.co.jp/s/3/", 料率アップ="8", 料率アップ確認日時="2026-12-25")], [], DAY)
+    assert [r["候補ID"] for r in rs] == ["UP", "食品", "家電"]
+
+
+def test_reward_cap():
+    assert rxt.score(100000, 4, 4.5, 1000, False)[1] == 1000
+    assert rxt.score(100000, 10, 4.5, 1000, True)[1] == 10000
+
+
+def test_num_keeps_blank_and_zero_apart():
+    assert rxt.num("") is None and rxt.num("0") == 0 and rxt.num("１，５８４円") == 1584 and rxt.num("3,280円〜") == 3280 and rxt.num("不明") is None
+
+
+def test_day_plan():
+    assert rxt.day_plan(dt.date(2026, 12, 25)) == (5, 0) and rxt.day_plan(dt.date(2026, 12, 26)) == (4, 1) and rxt.day_plan(dt.date(2026, 12, 30)) == (5, 0)
+
+
+# --- 投稿文 ---
+def test_lint_ok():
+    assert rxt.lint(OK) == []
+
+
+@pytest.mark.parametrize("text,word", [
+    (OK.replace("#PR\n", ""), "PR表記"), (OK.replace("#PR", "#AD"), "PR表記"), (OK.replace("#PR", "PROの技"), "PR表記"),
+    (OK.replace("a.r10.to", "bit.ly"), "楽天が発行"), (OK + "\nhttps://a.r10.to/b", "2本"),
+    (OK.replace("楽天市場", "公式"), "楽天と分からない"), (OK + "あ" * 140, "文字数超過"),
+    (OK.replace("整えたい人へ", "使ってみたら良かった"), "体験談"), (OK.replace("整えたい人へ", "最安です"), "誇張"),
+    (OK.replace("整えたい人へ", "リポストして"), "拡散"), (OK.replace("整えたい人へ", "残りわずか"), "煽り"),
+    (OK.replace("整えたい人へ", "3,980円"), "一致しない")])
+def test_lint_catches(text, word):
+    assert any(word in b for b in rxt.lint(text)), rxt.lint(text)
+
+
+def test_lint_price_needs_match_and_time():
+    t = OK.replace("保存容器\n", "4,000円\n")
+    assert rxt.lint(t, cand()) == ["価格に確認日時がない"]
+    assert rxt.lint(t.replace("4,000円", "4,000円（12/25 07:00時点）"), cand()) == []
+
+
+def test_lint_does_not_flag_normal_words():
+    assert rxt.lint(OK.replace("整えたい人へ", "使い分けたい人へ。寸法を必ず確認")) == []
+
+
+def test_lint_similarity_and_useful():
+    assert "似すぎ" in rxt.lint(OK, past=[OK.replace("abc", "zzz")])[0]
+    assert rxt.lint("大掃除は1か所だけ。15分で終わる場所から。", useful=True) == []
+    assert rxt.lint("大掃除 https://a.r10.to/x", useful=True)
+
+
+def test_x_len():
+    assert rxt.x_len("あa") == 3 and rxt.x_len("https://a.r10.to/abc") == 23 and rxt.x_len(rxt.LINK_SLOT) == 23
+    assert rxt.x_len("https://a.r10.to/abcです") == 27
+
+
+def test_build_shows_price_only_when_confirmed_today():
+    assert "4,000円（12/25 07:00時点" in rxt.build(cand(), "本文", DAY)
+    assert "円" not in rxt.build(cand(価格確認日時="2026-12-24 17:26"), "本文", DAY)
+    assert "円" not in rxt.build(cand(価格種別="最低表示"), "本文", DAY)
+
+
+def test_drafts_fall_back_to_b():
+    d = rxt.drafts(rxt.check([cand(案A="最安です", 案B="容量を比べて選ぶ。")], [], DAY), DAY, [])[0]
+    assert d["案"] == "B" and d["結果"] == "合格"
+
+
+# --- 台帳 ---
+def test_tally_blank_is_not_zero():
+    t = rxt.tally([{"表示数": "1000", "クリック数": "10"}, {"表示数": "500", "クリック数": ""}, {}])
+    assert t["表示数"] == 1500 and t["CTR"] == 0.01 and t["計測済み"] == 2 and t["発生報酬"] is None and t["CVR"] is None
+
+
+def test_audit_and_report():
+    led = [post(投稿ID="A", 公開日時="2026-12-21 08:00", 商品URL="https://item.rakuten.co.jp/s/z/", 表示数="100", クリック数="5"),
+           post(投稿ID="B", 公開日時="2026-12-22 08:00", 商品URL="https://item.rakuten.co.jp/s/z/", 公開URL=""),
+           post(投稿ID="C", 公開日時="あとで", 公開URL="https://x.com/a/status/3")]
+    md = rxt.report(led, dt.date(2026, 12, 21))
+    for s in ("再掲：A と B", "B：公開URLなし", "集計に入らない：C", "件数不足・保留", "| CTR | 5.00%", "| 発生報酬 | 未取得"):
+        assert s in md, s
+
+
+def test_ledger_aliases_and_cp932(tmp_path):
+    f = tmp_path / "l.csv"
+    f.write_bytes("投稿日時,投稿URL,クリック\n2026/12/24 12:00,https://x.com/a/status/1,3\n".encode("cp932"))
+    r = rxt.read_ledger(f)[0]
+    assert r["公開日時"] and r["公開URL"] and r["クリック数"] == "3"
+    f.write_text("a,b\n1,2\n", encoding="utf-8")
+    with pytest.raises(SystemExit):
+        rxt.read_ledger(f)
+
+
+def test_cli(tmp_path):
+    c = tmp_path / "c.csv"
+    rxt.write_csv(c, [cand()], list(cand()))
+    assert rxt.main(["draft", str(c), "--date", "2026-12-25", "--out", str(tmp_path / "o")]) == 0
+    assert "保存容器セット" in (tmp_path / "o" / "投稿ドラフト_2026-12-25.md").read_text(encoding="utf-8")
