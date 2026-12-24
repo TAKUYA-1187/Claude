@@ -1,0 +1,703 @@
+{
+ "file": "x05r_long.flac",
+ "duration_s": 995.59,
+ "duration_mmss": "16:36",
+ "sample_rate": {
+  "declared_flac_header_hz": 44100,
+  "declared_mp3_header_hz": 44100,
+  "flac_bits": "24",
+  "effective_hz_from_reference_tone": [
+   44082.7,
+   44075.8
+  ],
+  "effective_vs_declared_percent": [
+   -0.039,
+   -0.055
+  ],
+  "pass": true
+ },
+ "integrated_lufs": {
+  "ffmpeg_flac": -14.4,
+  "ffmpeg_mp3": -14.4,
+  "internal": -14.01,
+  "criterion": "-14±1 (目安)"
+ },
+ "loudness_range_lu": 5.0,
+ "true_peak": {
+  "ffmpeg_flac_dbtp": -1.2,
+  "ffmpeg_mp3_dbtp": -1.1,
+  "internal_4x_dbtp": -1.2,
+  "criterion": "-1.0 dBTP 以下",
+  "pass": true
+ },
+ "clipping_samples_abs_ge_0_9999": 0,
+ "isolated_clicks": {
+  "count": 0,
+  "times_s": [],
+  "raw_detections_before_level_floor": [],
+  "method": "2 階差分が前後 50 ms の RMS より 18 dB 以上大きい所のうち、打鍵・鈴の時刻から 15 ms より離れたもの。段差が -90 dBFS 未満は数えない"
+ },
+ "silence_inside_song": {
+  "runs_s": [],
+  "count": 0,
+  "method": "10 ms ごとの RMS が -55 dBFS 以下で 0.45 秒以上続く所 (最後のペダルを上げる前まで)"
+ },
+ "reference_pitch": {
+  "declared": "A4 = 440 Hz",
+  "measurements": [
+   {
+    "note": "A4",
+    "velocity": 40,
+    "expected_hz": 440.0,
+    "measured_hz": 440.174,
+    "cents": 0.68
+   },
+   {
+    "note": "A4",
+    "velocity": 62,
+    "expected_hz": 440.0,
+    "measured_hz": 440.241,
+    "cents": 0.95
+   }
+  ],
+  "pass": true
+ },
+ "loudness_jumps_over_6db_per_1s": [
+  [
+   52,
+   8.4
+  ],
+  [
+   110,
+   6.2
+  ],
+  [
+   291,
+   7.9
+  ],
+  [
+   297,
+   6.2
+  ],
+  [
+   322,
+   9.3
+  ],
+  [
+   342,
+   9.2
+  ],
+  [
+   467,
+   6.1
+  ],
+  [
+   857,
+   6.1
+  ],
+  [
+   861,
+   6.8
+  ],
+  [
+   915,
+   7.0
+  ],
+  [
+   925,
+   7.1
+  ],
+  [
+   938,
+   6.9
+  ],
+  [
+   979,
+   6.8
+  ],
+  [
+   988,
+   7.5
+  ]
+ ],
+ "bands_db_rel_250_500": {
+  "500": 2.0,
+  "1000": -9.6,
+  "2000": -18.3,
+  "4000": -25.1,
+  "8000": -32.4
+ },
+ "band_issues_BELLS_window": [],
+ "melody_accomp_semitone_overlaps": [],
+ "melody_vs_accompaniment": {
+  "melody_lufs": -18.47,
+  "accompaniment_lufs": -22.73,
+  "melody_minus_accompaniment_db": 4.26
+ },
+ "limiter": {
+  "max_gain_reduction_db": 1.99,
+  "time_with_reduction_over_1db_s": 0.43,
+  "time_with_reduction_over_3db_s": 0.0,
+  "samples_hard_clipped_at_ceiling": 0,
+  "compressor": {
+   "ratio": 2.0,
+   "threshold_dbfs_rms_50ms": -18.1,
+   "max_reduction_db": 5.36,
+   "time_over_1db_s": 222.35
+  },
+  "ceiling_db": -1.2,
+  "makeup_gain_db": 5.36,
+  "lufs_before": -19.36,
+  "true_peak_before_db": -4.57
+ },
+ "lowest_note": "C2",
+ "bells": {
+  "n_hits": 352,
+  "n_shakes": 3,
+  "piano_lufs": -17.65,
+  "below_piano_db": 18.0,
+  "time_with_bell_rhythm_s": 351.3,
+  "share_of_song": 0.35
+ },
+ "variety": {
+  "sections": 38,
+  "keys": {
+   "C": 9,
+   "F": 5,
+   "G": 4,
+   "Bb": 5,
+   "D": 4,
+   "A": 4
+  },
+  "melody_variants": {
+   "plain": 24,
+   "tenor": 2,
+   "aug": 9,
+   "up": 3
+  },
+  "accompaniment_styles": {
+   "intro": 1,
+   "quarters|quarters8": 2,
+   "flow8": 7,
+   "block": 7,
+   "arp_up": 4,
+   "high_dyads": 2,
+   "quarters4": 5,
+   "box": 3,
+   "block4": 4,
+   "quarters": 1,
+   "quarters8": 1,
+   "coda": 1
+  },
+  "slow_sections_s": 465.3
+ },
+ "sections": [
+  {
+   "index": 0,
+   "title": "Opening theme",
+   "part": "intro",
+   "key": "C",
+   "bpm": 84,
+   "variant": "plain",
+   "harmony": "std",
+   "style": "intro",
+   "bells": "shake",
+   "start_s": 0.0,
+   "end_s": 5.84
+  },
+  {
+   "index": 1,
+   "title": "Verse",
+   "part": "verse",
+   "key": "C",
+   "bpm": 84,
+   "variant": "plain",
+   "harmony": "std",
+   "style": "quarters|quarters8",
+   "bells": "none|two_four",
+   "start_s": 5.84,
+   "end_s": 28.99
+  },
+  {
+   "index": 2,
+   "title": "Chorus",
+   "part": "chorus",
+   "key": "C",
+   "bpm": 84,
+   "variant": "plain",
+   "harmony": "std",
+   "style": "flow8",
+   "bells": "quarters",
+   "start_s": 28.99,
+   "end_s": 52.14
+  },
+  {
+   "index": 3,
+   "title": "To F major",
+   "part": "link",
+   "key": "F",
+   "bpm": 80,
+   "variant": "plain",
+   "harmony": "link",
+   "style": "block",
+   "bells": "none",
+   "start_s": 52.14,
+   "end_s": 58.35
+  },
+  {
+   "index": 4,
+   "title": "Verse in F, rising arpeggios",
+   "part": "verse",
+   "key": "F",
+   "bpm": 80,
+   "variant": "plain",
+   "harmony": "std",
+   "style": "arp_up",
+   "bells": "none",
+   "start_s": 58.35,
+   "end_s": 82.74
+  },
+  {
+   "index": 5,
+   "title": "Chorus in F, melody in the left hand",
+   "part": "chorus",
+   "key": "F",
+   "bpm": 80,
+   "variant": "tenor",
+   "harmony": "std",
+   "style": "high_dyads",
+   "bells": "two_four",
+   "start_s": 82.74,
+   "end_s": 107.04
+  },
+  {
+   "index": 6,
+   "title": "Slow chorus in F",
+   "part": "chorus",
+   "key": "F",
+   "bpm": 76,
+   "variant": "aug",
+   "harmony": "std",
+   "style": "quarters4",
+   "bells": "none",
+   "start_s": 107.04,
+   "end_s": 158.03
+  },
+  {
+   "index": 7,
+   "title": "To G major",
+   "part": "link",
+   "key": "G",
+   "bpm": 80,
+   "variant": "plain",
+   "harmony": "link",
+   "style": "block",
+   "bells": "none",
+   "start_s": 158.03,
+   "end_s": 164.25
+  },
+  {
+   "index": 8,
+   "title": "Verse in G, music box",
+   "part": "verse",
+   "key": "G",
+   "bpm": 84,
+   "variant": "up",
+   "harmony": "std",
+   "style": "box",
+   "bells": "none",
+   "start_s": 164.25,
+   "end_s": 187.37
+  },
+  {
+   "index": 9,
+   "title": "Chorus in G",
+   "part": "chorus",
+   "key": "G",
+   "bpm": 84,
+   "variant": "plain",
+   "harmony": "alt",
+   "style": "flow8",
+   "bells": "quarters",
+   "start_s": 187.37,
+   "end_s": 210.56
+  },
+  {
+   "index": 10,
+   "title": "Slow verse in G",
+   "part": "verse",
+   "key": "G",
+   "bpm": 76,
+   "variant": "aug",
+   "harmony": "alt",
+   "style": "block4",
+   "bells": "none",
+   "start_s": 210.56,
+   "end_s": 261.57
+  },
+  {
+   "index": 11,
+   "title": "Chorus in G, again",
+   "part": "chorus",
+   "key": "G",
+   "bpm": 84,
+   "variant": "plain",
+   "harmony": "std",
+   "style": "arp_up",
+   "bells": "quarters",
+   "start_s": 261.57,
+   "end_s": 284.86
+  },
+  {
+   "index": 12,
+   "title": "To B♭ major",
+   "part": "link",
+   "key": "Bb",
+   "bpm": 78,
+   "variant": "plain",
+   "harmony": "link",
+   "style": "block",
+   "bells": "none",
+   "start_s": 284.86,
+   "end_s": 291.23
+  },
+  {
+   "index": 13,
+   "title": "Slow verse in B♭",
+   "part": "verse",
+   "key": "Bb",
+   "bpm": 76,
+   "variant": "aug",
+   "harmony": "std",
+   "style": "quarters4",
+   "bells": "none",
+   "start_s": 291.23,
+   "end_s": 342.15
+  },
+  {
+   "index": 14,
+   "title": "Chorus in B♭",
+   "part": "chorus",
+   "key": "Bb",
+   "bpm": 80,
+   "variant": "plain",
+   "harmony": "alt",
+   "style": "quarters",
+   "bells": "two_four",
+   "start_s": 342.15,
+   "end_s": 366.46
+  },
+  {
+   "index": 15,
+   "title": "Verse in B♭, melody in the left hand",
+   "part": "verse",
+   "key": "Bb",
+   "bpm": 80,
+   "variant": "tenor",
+   "harmony": "alt",
+   "style": "high_dyads",
+   "bells": "two_four",
+   "start_s": 366.46,
+   "end_s": 390.8
+  },
+  {
+   "index": 16,
+   "title": "Chorus in B♭, flowing",
+   "part": "chorus",
+   "key": "Bb",
+   "bpm": 80,
+   "variant": "plain",
+   "harmony": "std",
+   "style": "flow8",
+   "bells": "quarters",
+   "start_s": 390.8,
+   "end_s": 415.09
+  },
+  {
+   "index": 17,
+   "title": "Slow chorus in B♭",
+   "part": "chorus",
+   "key": "Bb",
+   "bpm": 74,
+   "variant": "aug",
+   "harmony": "alt",
+   "style": "block4",
+   "bells": "none",
+   "start_s": 415.09,
+   "end_s": 467.41
+  },
+  {
+   "index": 18,
+   "title": "To D major",
+   "part": "link",
+   "key": "D",
+   "bpm": 82,
+   "variant": "plain",
+   "harmony": "link",
+   "style": "block",
+   "bells": "shake",
+   "start_s": 467.41,
+   "end_s": 473.46
+  },
+  {
+   "index": 19,
+   "title": "Chorus in D",
+   "part": "chorus",
+   "key": "D",
+   "bpm": 86,
+   "variant": "plain",
+   "harmony": "std",
+   "style": "flow8",
+   "bells": "quarters",
+   "start_s": 473.46,
+   "end_s": 496.07
+  },
+  {
+   "index": 20,
+   "title": "Verse in D",
+   "part": "verse",
+   "key": "D",
+   "bpm": 86,
+   "variant": "plain",
+   "harmony": "alt",
+   "style": "arp_up",
+   "bells": "two_four",
+   "start_s": 496.07,
+   "end_s": 518.72
+  },
+  {
+   "index": 21,
+   "title": "Chorus in D, again",
+   "part": "chorus",
+   "key": "D",
+   "bpm": 86,
+   "variant": "plain",
+   "harmony": "alt",
+   "style": "flow8",
+   "bells": "quarters",
+   "start_s": 518.72,
+   "end_s": 541.45
+  },
+  {
+   "index": 22,
+   "title": "Slow chorus in D",
+   "part": "chorus",
+   "key": "D",
+   "bpm": 76,
+   "variant": "aug",
+   "harmony": "std",
+   "style": "quarters4",
+   "bells": "none",
+   "start_s": 541.45,
+   "end_s": 592.35
+  },
+  {
+   "index": 23,
+   "title": "To A major",
+   "part": "link",
+   "key": "A",
+   "bpm": 80,
+   "variant": "plain",
+   "harmony": "link",
+   "style": "block",
+   "bells": "none",
+   "start_s": 592.35,
+   "end_s": 598.61
+  },
+  {
+   "index": 24,
+   "title": "Verse in A, music box",
+   "part": "verse",
+   "key": "A",
+   "bpm": 84,
+   "variant": "up",
+   "harmony": "std",
+   "style": "box",
+   "bells": "none",
+   "start_s": 598.61,
+   "end_s": 621.76
+  },
+  {
+   "index": 25,
+   "title": "Chorus in A",
+   "part": "chorus",
+   "key": "A",
+   "bpm": 84,
+   "variant": "plain",
+   "harmony": "std",
+   "style": "flow8",
+   "bells": "quarters",
+   "start_s": 621.76,
+   "end_s": 644.95
+  },
+  {
+   "index": 26,
+   "title": "Slow verse in A",
+   "part": "verse",
+   "key": "A",
+   "bpm": 76,
+   "variant": "aug",
+   "harmony": "alt",
+   "style": "block4",
+   "bells": "none",
+   "start_s": 644.95,
+   "end_s": 695.85
+  },
+  {
+   "index": 27,
+   "title": "Slow chorus in A",
+   "part": "chorus",
+   "key": "A",
+   "bpm": 76,
+   "variant": "aug",
+   "harmony": "std",
+   "style": "quarters4",
+   "bells": "none",
+   "start_s": 695.85,
+   "end_s": 746.55
+  },
+  {
+   "index": 28,
+   "title": "To F major again",
+   "part": "link",
+   "key": "F",
+   "bpm": 80,
+   "variant": "plain",
+   "harmony": "link",
+   "style": "block",
+   "bells": "none",
+   "start_s": 746.55,
+   "end_s": 752.73
+  },
+  {
+   "index": 29,
+   "title": "Verse in F",
+   "part": "verse",
+   "key": "F",
+   "bpm": 82,
+   "variant": "plain",
+   "harmony": "std",
+   "style": "quarters8",
+   "bells": "none",
+   "start_s": 752.73,
+   "end_s": 776.39
+  },
+  {
+   "index": 30,
+   "title": "Chorus in F, rising arpeggios",
+   "part": "chorus",
+   "key": "F",
+   "bpm": 82,
+   "variant": "plain",
+   "harmony": "alt",
+   "style": "arp_up",
+   "bells": "two_four",
+   "start_s": 776.39,
+   "end_s": 800.17
+  },
+  {
+   "index": 31,
+   "title": "Back to C major",
+   "part": "link",
+   "key": "C",
+   "bpm": 78,
+   "variant": "plain",
+   "harmony": "link",
+   "style": "block",
+   "bells": "none",
+   "start_s": 800.17,
+   "end_s": 806.56
+  },
+  {
+   "index": 32,
+   "title": "Chorus in C, music box",
+   "part": "chorus",
+   "key": "C",
+   "bpm": 80,
+   "variant": "up",
+   "harmony": "alt",
+   "style": "box",
+   "bells": "none",
+   "start_s": 806.56,
+   "end_s": 830.94
+  },
+  {
+   "index": 33,
+   "title": "Quiet verse in C",
+   "part": "verse",
+   "key": "C",
+   "bpm": 72,
+   "variant": "aug",
+   "harmony": "std",
+   "style": "block4",
+   "bells": "none",
+   "start_s": 830.94,
+   "end_s": 884.91
+  },
+  {
+   "index": 34,
+   "title": "Quiet chorus in C",
+   "part": "chorus",
+   "key": "C",
+   "bpm": 72,
+   "variant": "aug",
+   "harmony": "alt",
+   "style": "quarters4",
+   "bells": "none",
+   "start_s": 884.91,
+   "end_s": 938.54
+  },
+  {
+   "index": 35,
+   "title": "Verse in C",
+   "part": "verse",
+   "key": "C",
+   "bpm": 84,
+   "variant": "plain",
+   "harmony": "std",
+   "style": "quarters|quarters8",
+   "bells": "none|two_four",
+   "start_s": 938.54,
+   "end_s": 961.75
+  },
+  {
+   "index": 36,
+   "title": "Last chorus",
+   "part": "chorus",
+   "key": "C",
+   "bpm": 84,
+   "variant": "plain",
+   "harmony": "std",
+   "style": "flow8",
+   "bells": "quarters",
+   "start_s": 961.75,
+   "end_s": 984.88
+  },
+  {
+   "index": 37,
+   "title": "Ending",
+   "part": "coda",
+   "key": "C",
+   "bpm": 84,
+   "variant": "plain",
+   "harmony": "coda",
+   "style": "coda",
+   "bells": "shake_end",
+   "start_s": 984.88,
+   "end_s": 991.87
+  }
+ ],
+ "resampling": {
+  "per_note": "1 回 (音の高さ合わせ・移調・48k→44.1k を同時に)",
+  "unique_resample_operations": 472
+ },
+ "not_listened_by_human": [
+  "全体の流れ (飽きないか・つなぎが自然か)",
+  "調が変わる所",
+  "ゆっくりの部分の長さ",
+  "左手の旋律の部分",
+  "オルゴール風の高い部分 (耳に刺さらないか)",
+  "鈴の量と、鈴のない部分との差",
+  "音色"
+ ]
+}
