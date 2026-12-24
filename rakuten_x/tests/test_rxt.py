@@ -179,3 +179,41 @@ def test_cli(tmp_path):
     rxt.write_csv(c, [cand()], list(cand()))
     assert rxt.main(["draft", str(c), "--date", "2026-12-25", "--out", str(tmp_path / "o")]) == 0
     assert "保存容器セット" in (tmp_path / "o" / "投稿ドラフト_2026-12-25.md").read_text(encoding="utf-8")
+
+
+DOC = """\ufeff楽天アフィリエイトX運用｜12月25日分
+担当：dot 対象：2026年12月25日（金）
+調査：2026年12月24日 17:26〜17:32 JST
+A｜候補
+01 さば（訳あり）｜魚の店
+事実：3,490円〜／★4.78／39,797件。食品5位。12/25正午までのセール表示。基本料率ジャンル4%。
+A：冷凍ストックに。
+B：量を比べる。
+未確認：在庫。
+商品 https://item.rakuten.co.jp/fish/10000077/
+価格 https://ranking.rakuten.co.jp/daily/100227/
+
+02 ブラシ
+事実：3,800円／★4.60。基本料率ジャンル4%。
+A：形を比べる。
+B：色を選ぶ。
+商品 https://item.rakuten.co.jp/b/1/
+価格 https://ranking.rakuten.co.jp/daily/562637/
+
+B｜お役立ち投稿案
+01 朝：大掃除の前に分ける。
+"""
+
+
+def test_import_doc():
+    rows, notes = rxt.parse_doc(DOC)
+    a, b = rows
+    assert (a["候補ID"], a["価格"], a["価格種別"], a["評価"], a["レビュー数"], a["ジャンル"], a["ショップ"]) == ("D1225-01", "3490", "最低表示", "4.78", "39797", "食品", "魚の店")
+    assert a["価格確認日時"] == "2026-12-24 17:26" and "正午まで" in a["注意事項"] and a["案B"] == "量を比べる。"
+    assert b["価格種別"] == "通常" and b["レビュー数"] == "" and b["案B"] == "色を選ぶ。"
+    assert any("D1225-02：レビュー数" in n for n in notes) and any("料率表が合わない" in n for n in notes)
+    assert not any("D1225-01" in n for n in notes)
+
+
+def test_import_unreadable_doc_is_reported():
+    assert rxt.parse_doc("別の文書")[0] == [] and "1件も読めない" in rxt.parse_doc("別の文書")[1][-1]

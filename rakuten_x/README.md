@@ -4,6 +4,7 @@
 通信・投稿・リンク発行はしない。認証情報も使わない。
 
 ```bash
+python rxt.py import dotの納品.txt --out data/候補.csv   # dotの納品文書（テキスト保存）を候補CSVにする
 python rxt.py check  data/候補.csv --date 2026-12-26 --ledger data/台帳.csv --out out/   # 重複・基準・スコア
 python rxt.py draft  data/候補.csv --date 2026-12-26 --ledger data/台帳.csv --out out/   # 上に加えて投稿ドラフト
 python rxt.py lint   投稿文.txt --price 3980        # 投稿文1本の点検（お役立ち投稿は --useful）
