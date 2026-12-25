@@ -324,3 +324,15 @@ def test_import_newer_doc_format():
     assert notes == [] and (r["候補ID"], r["対象日"], r["価格確認日時"], r["価格"], r["ジャンル"]) == ("D1226-01", "2026-12-26", "2026-12-25 04:57", "4999", "食品")
     assert r["案A"] == "年末の食卓：量で選ぶ。" and r["特徴"] == "割れの表記。1kg" and "再確認" in r["注意事項"] and r["商品名"] == "帆立（甲羅組）"
     assert rxt.parse_useful(DOC26) == ["買い出し前メモ：3つ確認。", "単価で比べる。"]
+
+
+@pytest.mark.parametrize("note,word", [
+    ("期限：12/25正午までのセール", "当日中"), ("12/24までのクーポン", "期限切れ"), ("12/25までのクーポン", ""), ("1/5までのクーポン", ""), ("在庫を確認", "")])
+def test_deadline(note, word):
+    got = "／".join(rxt.expired({"注意事項": note}, DAY))
+    assert (word in got) if word else got == ""
+
+
+def test_report_lists_each_post():
+    led = [post(投稿ID="T1", 媒体="Threads", 公開日時="2026-12-21 08:00", 表示数="1000", クリック数="20", 成果件数="1", 発生報酬="120", 確定報酬="")]
+    assert "| T1 | Threads | 別の品 | 1,000 | 20 | 2.00% | 1 | 5.00% | 120 | 未取得 | 6.0 |" in rxt.report(led, dt.date(2026, 12, 21))

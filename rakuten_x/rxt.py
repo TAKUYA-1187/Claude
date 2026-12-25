@@ -271,6 +271,23 @@ def dup_in(rows: list[dict], key: str | None, name: str, day: dt.date) -> tuple[
     return suspect
 
 
+def expired(r: dict, day: dt.date) -> list[str]:
+    """注意事項・特徴にある「M/Dまで」「M/D正午まで」が、投稿日の終わりより前に切れるものを返す。"""
+    text = unicodedata.normalize("NFKC", f"{r.get('注意事項', '')} {r.get('特徴', '')}")
+    out = []
+    for m in re.finditer(r"(?<![\d/])(\d{1,2})/(\d{1,2})\s*(正午|\d{1,2}:\d{2})?\s*まで", text):
+        year = day.year + (1 if int(m[1]) == 1 and day.month == 12 else -1 if int(m[1]) == 12 and day.month == 1 else 0)
+        try:
+            d = dt.date(year, int(m[1]), int(m[2]))
+        except ValueError:
+            continue
+        if d < day:
+            out.append(f"期限切れ：{m[0]}")
+        elif d == day and m[3]:
+            out.append(f"当日中に期限が切れる：{m[0]}")
+    return out
+
+
 def check(cands: list[dict], ledger: list[dict] | None, day: dt.date, media=("X",), prev: list[dict] = ()) -> list[dict]:
     """media＝投稿を考えている媒体。どの媒体にも出せない候補だけを除外にする。prev＝前日までの候補。"""
     posted = [p for p in ledger or [] if p.get("種別") != "お役立ち" and when(p.get("公開日時"))]
@@ -330,6 +347,7 @@ def check(cands: list[dict], ledger: list[dict] | None, day: dt.date, media=("X"
             warn.append(f"価格{price:,.0f}円が目安{C['価格下限']:,}〜{C['価格上限']:,}円の外")
         if r.get("価格種別") == "最低表示":
             warn.append("価格は最低表示額（選択肢ごとの価格を確認）")
+        warn += expired(r, day)
         if rate is None:
             warn.append("ジャンルが料率表にない")
 
@@ -573,6 +591,12 @@ def report(ledger: list[dict], monday: dt.date) -> str:
             g = tally(rs)
             enough = (g["表示数"] or 0) >= C["判断に必要な表示数"] and (g["クリック数"] or 0) >= C["判断に必要なクリック数"]
             md.append(f"| {k} | {g['投稿数']} | {show(g['表示数'])} | {show(g['クリック数'])} | {show(g['CTR'], '%')} | {show(g['発生報酬'])} | {'比較できる' if enough else '件数不足・保留'} |")
+
+    md += ["", "## 投稿ID別", "", "| 投稿ID | 媒体 | 商品名 | 表示 | クリック | CTR | 成果 | CVR | 発生報酬 | 確定報酬 | EPC |", "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
+    for r in sorted(week, key=lambda r: (media_of(r), when(r["公開日時"]))):
+        g = tally([r])
+        md.append(f"| {r.get('投稿ID') or 'ID空欄'} | {media_of(r)} | {(r.get('商品名') or r.get('種別') or '-').replace('|', '｜')[:24]} | " + " | ".join(
+            [show(g["表示数"]), show(g["クリック数"]), show(g["CTR"], "%"), show(g["成果件数"]), show(g["CVR"], "%"), show(g["発生報酬"]), show(g["確定報酬"]), show(g["EPC"], ".")]) + " |")
 
     issues = audit(ledger, monday, end)
     md += ["", "## 台帳の点検", ""] + ([f"- {i}" for i in issues] or ["- 指摘なし"])
