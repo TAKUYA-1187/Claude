@@ -230,3 +230,97 @@ def test_lint_accepts_pr_label_forms():
     for head in ("#PR", "＃PR", "PR｜", "PR:", "広告", "プロモーション"):
         bad = rxt.lint(f"{head} 冬のおやつ 楽天市場 https://a.r10.to/abcd12")
         assert "先頭にPR表記がない" not in bad, head
+
+
+# --- X・Threads・楽天ROOM 共通 ---
+ALL = rxt.MEDIA
+SAME = "https://item.rakuten.co.jp/shop/a1/"
+
+
+@pytest.mark.parametrize("row,media", [
+    ({"媒体": "Twitter"}, "X"), ({"媒体": "Ｘ"}, "X"), ({"媒体": "スレッズ"}, "Threads"), ({"媒体": "楽天ルーム"}, "楽天ROOM"),
+    ({"公開URL": "https://www.threads.com/@a/post/1"}, "Threads"), ({"公開URL": "https://room.rakuten.co.jp/a/1"}, "楽天ROOM"),
+    ({"公開URL": "https://x.com/a/status/1"}, "X"), ({}, "媒体不明"), ({"媒体": "Facebook"}, "媒体不明")])
+def test_media_of(row, media):
+    assert rxt.media_of(row) == media
+
+
+def test_posted_media_is_blocked_and_others_stay_open():
+    r = rxt.check([cand()], [post(商品URL=SAME)], DAY, ALL)[0]
+    assert r["使える媒体"] == "Threads・楽天ROOM" and r["判定"] == "条件付き" and "X：重複" in r["重複"]
+
+
+def test_posted_everywhere_or_unknown_media_is_excluded():
+    led = [post(商品URL=SAME, 媒体=m, 投稿ID=m) for m in ALL]
+    assert rxt.check([cand()], led, DAY, ALL)[0]["判定"] == "除外"
+    assert rxt.check([cand()], [post(商品URL=SAME, 公開URL="")], DAY, ALL)[0]["判定"] == "除外"
+
+
+def test_yakkiho_words_and_previous_candidates():
+    assert one([], 商品名="薬用シャンプー 詰替")["判定"] == "除外"
+    assert "薬機法" in one([], 商品名="ヘアブラシ", ジャンル="美容・コスメ・香水")["注意"]
+    assert "前の候補" in rxt.check([cand()], [], DAY, prev=[cand(候補ID="D1224-01")])[0]["注意"]
+
+
+def many():
+    g = ["食品", "食品", "ペット・ペットグッズ", "キッズ・ベビー・マタニティ", "インテリア・寝具・収納", "キッチン用品・食器・調理器具", "日用品雑貨・文房具・手芸"]
+    n = ["北海道の帆立", "黒毛和牛スライス", "ペットシーツ", "紙おむつ", "三つ折りマットレス", "水切りラック", "フェイスタオル"]
+    return [cand(候補ID=f"D-{i:02d}", 商品名=n[i], ジャンル=g[i], 商品URL=f"https://item.rakuten.co.jp/s/{i}/", 特徴="3サイズ展開",
+                 案A=f"{n[i]}を選ぶなら寸法から。", 案B=f"買い足す前に{n[i]}の残りを数える。") for i in range(7)]
+
+
+def test_drafts_split_products_between_media():
+    ds = rxt.drafts(rxt.check(many(), [], dt.date(2026, 12, 26), ALL), dt.date(2026, 12, 26), [], ALL)
+    assert len({d["候補ID"] for d in ds}) == len(ds) == 7 and all(d["結果"] == "合格" for d in ds), ds
+    today = [d["媒体"] for d in ds if d["枠"] == "当日枠"]
+    assert (today.count("X"), today.count("Threads"), today.count("楽天ROOM")) == (4, 2, 1)
+    x = [d["ジャンル"] for d in ds if d["媒体"] == "X"]
+    assert len(set(x)) == len(x)
+
+
+def test_media_rules_in_lint():
+    th, room = (rxt.build(many()[0], "寸法から選ぶ。", DAY, m) for m in ("Threads", "楽天ROOM"))
+    c = many()[0]
+    assert rxt.lint(th, c, media="Threads") == [] and rxt.lint(room, c, media="楽天ROOM") == []
+    assert "リンクが1本" in rxt.lint(th, c, media="楽天ROOM")[0] and "リンクが0本" in rxt.lint(room, c, media="Threads")[0]
+    assert any("文字数超過" in b for b in rxt.lint(th + "あ" * 500, media="Threads"))
+    assert not any("文字数超過" in b for b in rxt.lint(th + "あ" * 200, media="Threads"))
+    assert any("似すぎ" in b for b in rxt.lint(th.replace("Threads用", "X用"), past=[th]))
+
+
+def test_report_by_media():
+    led = [post(投稿ID="A", 媒体="X", 公開日時="2026-12-21 08:00", 商品URL=SAME, 本文="同じ文面で紹介します。寸法と色を比べる。", 表示数="1000", クリック数="10", 発生報酬="50"),
+           post(投稿ID="B", 媒体="Threads", 公開日時="2026-12-21 08:00", 商品URL=SAME, 本文="同じ文面で紹介します。寸法と色を比べる。", 表示数="2000", 公開URL="https://www.threads.com/@a/post/1"),
+           post(投稿ID="C", 媒体="Threads", 公開日時="2026-12-21 08:10", 商品URL="https://item.rakuten.co.jp/s/c/", 公開URL="https://www.threads.com/@a/post/2")]
+    md = rxt.report(led, dt.date(2026, 12, 21))
+    for s in ("| X | 1 | 1,000 | 10 | 1.00% | 未取得 | 50 | 未取得 | 5.0 |", "| Threads | 2 | 2,000 | 未取得 | 未取得 |", "| 楽天ROOM | 0 | - |",
+              "似すぎている：A と B", "複数の媒体へ投稿：A と B", "Threads：投稿の間隔が60分未満（B と C）", "| 千表示あたりの発生報酬（円） | 50.0 |"):
+        assert s in md, (s, md)
+    assert "2026-12-22 Threads：実績" not in md and "2026-12-22 X：実績" in md
+    assert "記録がない" in rxt.report(led, dt.date(2026, 12, 28))
+
+
+DOC26 = """楽天アフィリエイトX運用｜12月26日分
+RAK-X-20261226-01｜dot｜確認：2026-12-25 04:57〜04:59 JST
+01 帆立（甲羅組）
+事実：4,999円／★4.55／15,509件／食品デイリー12位／基本料率4%（個別未確認）。割れの表記。1kg。
+商品：https://item.rakuten.co.jp/kouragumi/200240/
+価格・順位：https://ranking.rakuten.co.jp/daily/100227/
+推測・切り口A：#PR 年末の食卓：量で選ぶ。
+推測・切り口B：#PR 冷凍庫の空きを見る。
+未確認・公開前確認：価格を再確認。
+【一次選別ログ】
+【非広告・役立ち投稿3案】（リンクなし）
+1. 買い出し前メモ：3つ確認。
+2. 単価で比べる。
+【成功者型】
+1. 数えない行
+"""
+
+
+def test_import_newer_doc_format():
+    rows, notes = rxt.parse_doc(DOC26)
+    r = rows[0]
+    assert notes == [] and (r["候補ID"], r["対象日"], r["価格確認日時"], r["価格"], r["ジャンル"]) == ("D1226-01", "2026-12-26", "2026-12-25 04:57", "4999", "食品")
+    assert r["案A"] == "年末の食卓：量で選ぶ。" and r["特徴"] == "割れの表記。1kg" and "再確認" in r["注意事項"] and r["商品名"] == "帆立（甲羅組）"
+    assert rxt.parse_useful(DOC26) == ["買い出し前メモ：3つ確認。", "単価で比べる。"]
