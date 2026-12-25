@@ -547,7 +547,7 @@ def tally(rows: list[dict]) -> dict:
     def ratio(a, b):
         ps = [(x, y) for x, y in zip(v[a], v[b]) if x is not None and y is not None]
         den = sum(y for _, y in ps)
-        return sum(x for x, _ in ps) / den if den else None
+        return sum(x for x, _ in ps) / den if den else (math.nan if ps else None)  # 分母が0なら nan
     return {"投稿数": len(rows), "計測済み": sum(x is not None for x in v["表示数"]), **{k: total(k) for k in v},
             "CTR": ratio("クリック数", "表示数"), "CVR": ratio("成果件数", "クリック数"),
             "EPC": ratio("発生報酬", "クリック数"), "千表示報酬": None if (e := ratio("発生報酬", "表示数")) is None else e * 1000}
@@ -556,6 +556,8 @@ def tally(rows: list[dict]) -> dict:
 def show(x, kind="") -> str:
     if x is None:
         return "未取得"
+    if math.isnan(x):
+        return "算出不可"
     return f"{x * 100:.2f}%" if kind == "%" else f"{x:,.1f}" if kind == "." else f"{x:,.0f}"
 
 
@@ -571,7 +573,7 @@ def report(ledger: list[dict], monday: dt.date) -> str:
         md.append(f"| {k} | {show(t[k], '%')} | {show(p[k], '%') if prev else '記録なし'} |")
     for k, label in (("EPC", "EPC（1クリックの発生報酬・円）"), ("千表示報酬", "千表示あたりの発生報酬（円）")):
         md.append(f"| {label} | {show(t[k], '.')} | {show(p[k], '.') if prev else '記録なし'} |")
-    md += ["", "未取得は0ではない。率は、両方の数値がそろった投稿だけで計算している。"]
+    md += ["", "未取得は0ではない。率は、両方の数値がそろった投稿だけで計算している。分母が0の時は「算出不可」とする。"]
     if not week:
         md += ["", "この週の投稿は台帳に記録がない。投稿がなかったのか、記入もれかは台帳だけでは分からない。"]
 
@@ -587,7 +589,7 @@ def report(ledger: list[dict], monday: dt.date) -> str:
             k = f"{when(r['公開日時']).hour:02d}時台" if axis == "時間帯" else r.get(axis) or "未記入"
             groups.setdefault(f"{media_of(r)}｜{k}", []).append(r)
         md += ["", f"## {axis}別", "", f"| 媒体｜{axis} | 投稿 | 表示 | クリック | CTR | 発生報酬 | 判断 |", "|---|---:|---:|---:|---:|---:|---|"]
-        for k, rs in sorted(groups.items(), key=lambda kv: -(tally(kv[1])["CTR"] or -1)):
+        for k, rs in sorted(groups.items(), key=lambda kv: -(c if (c := tally(kv[1])["CTR"]) is not None and not math.isnan(c) else -1)):
             g = tally(rs)
             enough = (g["表示数"] or 0) >= C["判断に必要な表示数"] and (g["クリック数"] or 0) >= C["判断に必要なクリック数"]
             md.append(f"| {k} | {g['投稿数']} | {show(g['表示数'])} | {show(g['クリック数'])} | {show(g['CTR'], '%')} | {show(g['発生報酬'])} | {'比較できる' if enough else '件数不足・保留'} |")
@@ -636,6 +638,19 @@ def audit(ledger: list[dict], start: dt.date, end: dt.date) -> list[str]:
         if r.get("本文"):
             for b in lint(r["本文"], r, useful=r.get("種別") == "お役立ち", media=media_of(r)):
                 out.append(f"{rid}：{b}")
+        if r.get("種別") == "商品" and "価格確認日時" in r:
+            day = when(r["公開日時"]).date()
+            for col in ("価格確認日時", "在庫確認日時"):
+                t = when(r.get(col))
+                if not t:
+                    out.append(f"{rid}：{col}が未記入")
+                elif t.date() != day or (t > when(r["公開日時"]) and when(r["公開日時"]).time() != dt.time(0)):
+                    out.append(f"{rid}：{col}が公開当日の公開前ではない")
+            if not r.get("本文") and not re.fullmatch(r"あり|有|○|PR", r.get("PR表記", "")):
+                out.append(f"{rid}：PR表記の確認がない")
+            link = r.get("公式リンク", "")
+            if media_of(r) != "楽天ROOM" and urllib.parse.urlsplit(link).netloc.lower() not in RAKUTEN_LINK_HOSTS:
+                out.append(f"{rid}：楽天が発行した公式リンクの記録がない")
         i, c = num(r.get("表示数")), num(r.get("クリック数"))
         if i is not None and c is not None and c > i:
             out.append(f"{rid}：クリック数が表示数より多い")

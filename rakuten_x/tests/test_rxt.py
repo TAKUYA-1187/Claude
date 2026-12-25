@@ -336,3 +336,21 @@ def test_deadline(note, word):
 def test_report_lists_each_post():
     led = [post(投稿ID="T1", 媒体="Threads", 公開日時="2026-12-21 08:00", 表示数="1000", クリック数="20", 成果件数="1", 発生報酬="120", 確定報酬="")]
     assert "| T1 | Threads | 別の品 | 1,000 | 20 | 2.00% | 1 | 5.00% | 120 | 未取得 | 6.0 |" in rxt.report(led, dt.date(2026, 12, 21))
+
+
+def test_zero_denominator_differs_from_missing():
+    t = rxt.tally([{"表示数": "100", "クリック数": "0", "成果件数": "0", "発生報酬": "0"}])
+    assert t["CTR"] == 0 and rxt.show(t["CVR"], "%") == rxt.show(t["EPC"], ".") == "算出不可"
+    assert rxt.show(rxt.tally([{"表示数": "0", "クリック数": "0"}])["CTR"], "%") == "算出不可" and rxt.show(rxt.tally([{}])["CTR"], "%") == "未取得"
+    assert "算出不可" in rxt.report([post(公開日時="2026-12-21 08:00", 表示数="0", クリック数="0")], dt.date(2026, 12, 21))
+
+
+def test_ledger_publication_checks():
+    ok = post(投稿ID="T1", 媒体="Threads", 公開日時="2026-12-21 08:00", 価格確認日時="2026-12-21 07:30", 在庫確認日時="2026-12-21 07:30",
+              公式リンク="https://a.r10.to/abc", PR表記="あり", 公開URL="https://www.threads.com/@a/post/1")
+    audit = lambda **k: "／".join(rxt.audit([{**ok, **k}], dt.date(2026, 12, 21), dt.date(2026, 12, 27)))
+    assert audit() == ""
+    assert "価格確認日時が未記入" in audit(価格確認日時="")
+    assert "在庫確認日時が公開当日" in audit(在庫確認日時="2026-12-20 23:00") and "価格確認日時が公開当日" in audit(価格確認日時="2026-12-21 09:00")
+    assert "PR表記の確認がない" in audit(PR表記="なし") and "公式リンクの記録がない" in audit(公式リンク="https://bit.ly/x")
+    assert "先頭にPR表記がない" in audit(本文="寸法で選ぶ。楽天市場 https://a.r10.to/abc")
