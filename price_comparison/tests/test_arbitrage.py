@@ -52,8 +52,8 @@ class Judge(unittest.TestCase):
         self.assertEqual(q(50000), 5)     # 金額は2個で届くが5点必要
         self.assertEqual(q(20000), 5)     # ちょうど10万円
 
-    def test_muse_splatoon(self):
-        d = Deal("スプラトゥーン レイダース", "4902370554359", 4488, 4800, "買取商店", outbound=600, points=[rakuten(5, **C)])
+    def test_free_shipping_total_with_points(self):
+        d = Deal("x", "", 4488, 4800, "買取商店", outbound=600, points=[rakuten(5, **C)])
         r = evaluate(d)
         self.assertEqual((r["one"]["profit"], r["free_qty"], r["at_free"]["profit"]), (516, 21, 10836))
         self.assertEqual(r["solo_after_shipping"], -84)
@@ -84,9 +84,9 @@ class Match(unittest.TestCase):
         return compare({"jan": ja, "name": a, "price": pa}, {"jan": jb, "name": b, "price": pb})[0]
 
     def test_jan(self):
-        self.assertTrue(valid_jan("4902370554359"))
-        self.assertFalse(valid_jan("4902370554358"))
-        self.assertEqual(self.m("A", "A", jb="4902370554359"), NG)
+        self.assertTrue(valid_jan("4901234567894"))
+        self.assertFalse(valid_jan("4901234567893"))
+        self.assertEqual(self.m("A", "A", jb="4901234567894"), NG)
         self.assertEqual(self.m("A", "A", jb=""), CHECK)
 
     def test_pack_vs_box(self):
@@ -101,8 +101,8 @@ class Match(unittest.TestCase):
         self.assertEqual(self.m("iPhone 256GB ブラック", "iPhone 512GB ブラック"), NG)
         self.assertEqual(self.m("iPhone 256GB ブラック", "iPhone 256GB ホワイト"), NG)
         self.assertEqual(self.m("iPhone 256GB ブラック", "iPhone 256GB"), CHECK)
-        self.assertEqual(self.m("モニター JN-MD-IPS133F", "JAPANNEXT JN-MD-IPS133F"), OK)
-        self.assertEqual(self.m("モニター JN-MD-IPS133F", "JAPANNEXT JN-MD-IPS156F"), CHECK)
+        self.assertEqual(self.m("モニター AB-CD-IPS133F", "メーカー AB-CD-IPS133F"), OK)
+        self.assertEqual(self.m("モニター AB-CD-IPS133F", "メーカー AB-CD-IPS156F"), CHECK)
 
     def test_not_new_and_ratio(self):
         self.assertEqual(self.m("【アウトレット 展示品】OM-1", "OM-1"), NG)
@@ -125,7 +125,7 @@ class Run(unittest.TestCase):
     def test_process(self):
         self.assertEqual(process(self.ROW)["verdict"], "利益商品")
         self.assertTrue(process({**self.ROW, "買取JAN": ""})["verdict"].endswith("要確認"))
-        self.assertTrue(process({**self.ROW, "買取JAN": "4902370554359"})["verdict"].startswith("除外"))
+        self.assertTrue(process({**self.ROW, "買取JAN": "4901234567894"})["verdict"].startswith("除外"))
         self.assertIn("+2,454円", to_markdown([process(self.ROW)]))
 
 
